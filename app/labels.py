@@ -105,9 +105,6 @@ def flipkart_label_rect(page):
     hits = page.search_for('Tax Invoice')
     cut = min(r.y0 for r in hits) - 2 if hits else page.rect.height / 2
     rects = []
-    for d in page.get_drawings():
-        if d['rect'].y1 <= cut and d['rect'].width < page.rect.width * 0.95:
-            rects.append(d['rect'])
     for b in page.get_text('blocks'):
         r = fitz.Rect(b[:4])
         if r.y1 <= cut:
@@ -121,6 +118,13 @@ def flipkart_label_rect(page):
     u = fitz.Rect(rects[0])
     for r in rects[1:]:
         u |= r
+    # add drawings (label border, table lines) that touch the content box;
+    # skip the dashed full-width cut line and thin rules spanning the page
+    near = u + (-12, -12, 12, 12)
+    for d in page.get_drawings():
+        r = d['rect']
+        if r.y1 <= cut and r.width < page.rect.width * 0.8 and r.intersects(near):
+            u |= r
     return (u + (-3, -3, 3, 3)) & page.rect, cut
 
 
@@ -141,10 +145,12 @@ def parse_flipkart(page, label_rect, cut):
             'channel': 'Flipkart', 'cod': cod, 'items': items}
 
 
-def convert(pdf_bytes, include_invoices=False):
-    """Return (pdf_bytes_4x6, records, stats)."""
+def convert(pdf_bytes):
+    """Return (labels_4x6_bytes, invoices_a4_bytes, records, stats).
+    Labels and invoices come out in the same order, so label N matches invoice N."""
     src = fitz.open(stream=pdf_bytes, filetype='pdf')
     out = fitz.open()
+    inv = fitz.open()
     records, stats = [], {'labels': 0, 'invoices': 0, 'other': 0, 'pages': len(src)}
     pending = None  # Amazon label waiting for its invoice page
 
@@ -166,21 +172,23 @@ def convert(pdf_bytes, include_invoices=False):
             if pending is not None and not pending['order']:
                 pending['order'], pending['items'] = order, items
                 pending = None
-            if include_invoices:
-                page4x6(pno)
-                stats['invoices'] += 1
+            inv.insert_pdf(src, from_page=pno, to_page=pno)
+            stats['invoices'] += 1
         elif kind == 'fk':
             rect, cut = flipkart_label_rect(page)
             page4x6(pno, rect)
             stats['labels'] += 1
             records.append(parse_flipkart(page, rect, cut))
-            if include_invoices:
-                page4x6(pno, fitz.Rect(0, cut, page.rect.width, page.rect.height))
-                stats['invoices'] += 1
+            # A4 page with only the invoice half (label area blanked out)
+            p = inv.new_page(width=page.rect.width, height=page.rect.height)
+            p.show_pdf_page(fitz.Rect(0, 0, page.rect.width, page.rect.height - cut), src, pno,
+                            clip=fitz.Rect(0, cut, page.rect.width, page.rect.height))
+            stats['invoices'] += 1
         else:
             page4x6(pno)
             stats['other'] += 1
     for r in records:
         for it in r['items']:
             it['variant'] = ps5_variant(it['sku'])
-    return out.tobytes(garbage=3, deflate=True), records, stats
+    ib = inv.tobytes(garbage=3, deflate=True) if len(inv) else b''
+    return out.tobytes(garbage=3, deflate=True), ib, records, stats

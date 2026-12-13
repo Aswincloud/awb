@@ -3,7 +3,14 @@ services:
     build: .
     container_name: awb
     restart: unless-stopped
+    user: "1002:1002"   # aswin, owns ./data
     ports:
       - "127.0.0.1:8097:8000"
     volumes:
       - ./data:/data
+
+networks:
+  default:
+    # Docker on this host cannot start containers on an IPv6-disabled network
+    # ("failed to disable IPv6 on container's interface eth0"); same as ~/litellm.
+    enable_ipv6: true
