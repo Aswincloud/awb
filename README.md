@@ -16,7 +16,7 @@ Two tools for packing Amazon / Flipkart orders, LAN + Tailscale only.
 * `tools/amz_images.py <img dir>`: download the Amazon main image for every seller SKU (SP-API).
 * `data/` (not in git): `awb.json` store, `enrich.json` (optional extra fields per AWB or
   order id, e.g. `{"<order>": {"cancelled": true, "shipby": "2026-12-16", "cod": true}}`,
-  e.g. filled from SP-API), `img/<SKU>.jpg` product photos, `out/` generated PDFs (kept 7 days).
+  can be filled from SP-API), `img/<SKU>.jpg` product photos, `out/` generated PDFs (kept 7 days).
 * `nginx/awb.conf`: copy to `/etc/nginx/sites-available/awb`.
 
 ## Run
