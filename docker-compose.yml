@@ -8,6 +8,9 @@ services:
       - "127.0.0.1:8097:8000"
     volumes:
       - ./data:/data
+    environment:
+      # Raw CUPS queue on the Raspberry Pi the thermal printer is plugged into (see app/printer.py)
+      PRINTER_URI: ipp://192.168.0.44:631/printers/helett
 
 networks:
   default:

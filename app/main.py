@@ -103,6 +103,21 @@ async def api_convert(files: list[UploadFile] = File(...)):
                          'items': [f"{it['qty']}× {it['variant'] or it['sku']}" for it in r['items']]} for r in allrec]}
 
 
+@app.post('/api/print')
+def api_print(pdf: str = Form(...)):
+    """Send a converted 4x6 PDF (out/labels-*.pdf) to the thermal printer on the Pi."""
+    import printer
+    p = OUT / Path(pdf).name
+    if not p.exists():
+        raise HTTPException(404, 'PDF not found (older than 7 days?)')
+    data, pages = printer.to_tspl(p.read_bytes())
+    try:
+        job = printer.send(data, job_name=p.name)
+    except Exception as e:
+        raise HTTPException(502, f'Printer: {e}')
+    return {'job': job, 'pages': pages}
+
+
 @app.get('/out/{name}')
 def out_pdf(name: str):
     p = OUT / Path(name).name

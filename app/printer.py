@@ -1,0 +1,76 @@
+"""Print a 4x6 PDF on the thermal label printer (Helett H30C Lite, 203 dpi, TSPL).
+
+The printer hangs off the Raspberry Pi's USB; CUPS there has a *raw* queue for it,
+so this module renders each page to 1-bit at 203 dpi itself, wraps it in TSPL
+and hands the bytes to CUPS over IPP (no printer driver anywhere).
+
+Env (all optional):
+  PRINTER_URI    ipp://192.168.0.44:631/printers/helett
+  TSPL_GAP       "3 mm,0 mm"   gap between die-cut labels ("0,0" for continuous)
+  TSPL_DENSITY   8             darkness 0-15
+  TSPL_SPEED     4             inches/s
+  TSPL_DIRECTION 1             1 or 0: flips the print 180° if labels come out upside down
+"""
+import os, struct, urllib.request
+import fitz
+
+DPI = 203
+URI = os.environ.get('PRINTER_URI', 'ipp://192.168.0.44:631/printers/helett')
+
+
+def _page_bitmap(page):
+    """Page -> (width_bytes, height, bits) with 1 = no dot, 0 = black dot (TSPL BITMAP)."""
+    from PIL import Image
+    pix = page.get_pixmap(matrix=fitz.Matrix(DPI / 72, DPI / 72), colorspace=fitz.csGRAY, alpha=False)
+    im = Image.frombytes('L', (pix.width, pix.height), pix.samples)
+    # Hard threshold, no dithering: keeps barcode bars crisp.
+    im = im.point(lambda v: 255 if v > 160 else 0).convert('1', dither=Image.Dither.NONE)
+    wb = (im.width + 7) // 8
+    canvas = Image.new('1', (wb * 8, im.height), 1)
+    canvas.paste(im, (0, 0))
+    return wb, im.height, canvas.tobytes()  # PIL '1': black = 0 bit, matches TSPL
+
+
+def to_tspl(pdf_bytes):
+    """4x6 PDF -> TSPL job bytes, one label per page."""
+    doc = fitz.open(stream=pdf_bytes, filetype='pdf')
+    w_mm = doc[0].rect.width / 72 * 25.4
+    h_mm = doc[0].rect.height / 72 * 25.4
+    head = (f'SIZE {w_mm:.1f} mm,{h_mm:.1f} mm\r\n'
+            f'GAP {os.environ.get("TSPL_GAP", "3 mm,0 mm")}\r\n'
+            f'DIRECTION {os.environ.get("TSPL_DIRECTION", "1")},0\r\n'
+            f'REFERENCE 0,0\r\n'
+            f'DENSITY {os.environ.get("TSPL_DENSITY", "8")}\r\n'
+            f'SPEED {os.environ.get("TSPL_SPEED", "4")}\r\n').encode()
+    out = [head]
+    for page in doc:
+        wb, h, bits = _page_bitmap(page)
+        out += [b'CLS\r\n', f'BITMAP 0,0,{wb},{h},0,'.encode(), bits, b'\r\nPRINT 1,1\r\n']
+    return b''.join(out), len(doc)
+
+
+def _attr(tag, name, value):
+    n, v = name.encode(), value.encode()
+    return struct.pack('>BH', tag, len(n)) + n + struct.pack('>H', len(v)) + v
+
+
+def send(data, job_name='awb labels', uri=URI):
+    """IPP Print-Job of raw bytes to CUPS. Returns the job id."""
+    req = (struct.pack('>HHI', 0x0200, 0x0002, 1) + b'\x01'
+           + _attr(0x47, 'attributes-charset', 'utf-8')
+           + _attr(0x48, 'attributes-natural-language', 'en')
+           + _attr(0x45, 'printer-uri', uri)
+           + _attr(0x42, 'requesting-user-name', 'awb')
+           + _attr(0x42, 'job-name', job_name)
+           + _attr(0x49, 'document-format', 'application/vnd.cups-raw')
+           + b'\x03' + data)
+    http = uri.replace('ipp://', 'http://', 1).replace('ipps://', 'https://', 1)
+    r = urllib.request.urlopen(urllib.request.Request(
+        http, req, {'Content-Type': 'application/ipp'}), timeout=30).read()
+    status = struct.unpack('>H', r[2:4])[0]
+    if status >= 0x0100:
+        msg = {0x0406: 'printer queue not found on the Pi (not set up yet?)',
+               0x0507: 'printer not accepting jobs'}.get(status, f'IPP status 0x{status:04x}')
+        raise RuntimeError(msg)
+    i = r.find(b'job-id')
+    return struct.unpack('>i', r[i + 8:i + 12])[0] if i > 0 else None
