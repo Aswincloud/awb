@@ -19,3 +19,10 @@ Two tools for packing Amazon / Flipkart orders, LAN + Tailscale only.
 
 ## Run
     docker compose up -d --build
+
+## Follow-up: print straight from the site (TODO, Aswin 13 Dec msg 19754)
+Goal: one Print button. The 4x6 labels go to the thermal printer (Helett H30C Lite, arriving 14 Dec, to be
+plugged into the **TrueNAS USB port**) and the A4 invoices go to the inkjet.
+Plan: CUPS (thermal via USB on TrueNAS or a passthrough, inkjet over the network), an `/api/print` endpoint
+that `lp`s labels-*.pdf to the thermal queue and invoices-*.pdf to the inkjet queue, same order.
+Needs from Aswin when it arrives: the inkjet model/IP; whether to use a CUPS container on TrueNAS or USB passthrough to .121.
