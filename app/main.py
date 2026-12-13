@@ -40,11 +40,12 @@ def image_for(sku):
     return 'img/' + names[best] if best else ''
 
 
-@app.get('/')
+@app.get('/scan')
 def scanner():
     return FileResponse(STATIC / 'index.html', headers={'Cache-Control': 'no-cache'})
 
 
+@app.get('/')
 @app.get('/convert')
 def convert_page():
     return FileResponse(STATIC / 'convert.html', headers={'Cache-Control': 'no-cache'})
