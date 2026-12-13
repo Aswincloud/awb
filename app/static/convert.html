@@ -1,0 +1,45 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PDF → 4×6 labels</title>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;background:#111;color:#eee}
+#nav{padding:8px;font-size:15px;display:flex;justify-content:space-between;background:#222}#nav a{color:#6cf;text-decoration:none}
+main{max-width:640px;margin:auto;padding:12px}
+.drop{border:2px dashed #555;border-radius:12px;padding:28px 10px;text-align:center;font-size:17px;cursor:pointer}
+.drop.on{border-color:#6cf;background:#1a2530}
+button{font-size:18px;padding:12px 18px;border:0;border-radius:10px;background:#0a3;color:#fff;width:100%;margin-top:12px}
+button:disabled{background:#444}
+.open{display:block;text-align:center;font-size:19px;padding:14px;background:#06c;color:#fff;border-radius:10px;text-decoration:none;margin:12px 0}
+.m{color:#aaa;font-size:14px}.warn{color:#fb4}.err{color:#f66}
+li{margin:3px 0;font-size:14px}
+label.c{display:block;margin-top:12px;font-size:15px}
+</style></head><body>
+<div id="nav"><a href="./">📦 Pack Check</a> <b>🖨️ PDF → 4×6 labels</b></div>
+<main>
+<div class="drop" id="drop">Tap to choose, or drop, the Amazon / Flipkart label PDFs<br><span class="m" id="fl">No file chosen</span></div>
+<input type="file" id="f" accept="application/pdf,.pdf" multiple hidden>
+<label class="c"><input type="checkbox" id="inv"> Also include invoices (each one shrunk to a 4×6 page after its label)</label>
+<button id="go" disabled>Convert</button>
+<div id="out"></div>
+<p class="m">The labels are also added to Pack Check automatically, so you can scan them while packing.</p>
+</main>
+<script>
+const f=document.getElementById('f'),drop=document.getElementById('drop'),go=document.getElementById('go'),out=document.getElementById('out');
+let files=[];
+function set(fs){files=[...fs].filter(x=>/\.pdf$/i.test(x.name)||x.type=='application/pdf');document.getElementById('fl').textContent=files.length?files.map(x=>x.name).join(', '):'No file chosen';go.disabled=!files.length}
+drop.onclick=()=>f.click();f.onchange=()=>set(f.files);
+drop.ondragover=e=>{e.preventDefault();drop.classList.add('on')};drop.ondragleave=()=>drop.classList.remove('on');
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove('on');set(e.dataTransfer.files)};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+go.onclick=async()=>{go.disabled=true;go.textContent='Converting…';out.innerHTML='';
+ const fd=new FormData();files.forEach(x=>fd.append('files',x));fd.append('invoices',document.getElementById('inv').checked);
+ try{const r=await fetch('api/convert',{method:'POST',body:fd});const j=await r.json();
+  if(!r.ok)throw new Error(j.detail||r.status);
+  const s=j.stats;let h=`<a class="open" href="${j.pdf}" target="_blank">🖨️ Open 4×6 PDF (${s.labels} label${s.labels==1?'':'s'}${s.invoices?' + '+s.invoices+' invoices':''})</a>`;
+  if(s.other)h+=`<p class="warn">${s.other} page(s) were not recognised as a label and were fitted whole onto 4×6. Check them.</p>`;
+  if(j.no_awb)h+=`<p class="warn">${j.no_awb} label(s): AWB could not be read, so they won't show in Pack Check.</p>`;
+  if(j.missing_images.length)h+=`<p class="warn">No product photo yet for: ${j.missing_images.map(esc).join(', ')}. Scan one in Pack Check and tap “Add product photo”.</p>`;
+  h+='<ol>'+j.records.map(r=>`<li>${esc(r.channel)} · AWB ${esc(r.awb||'?')} · ${esc(r.order||'?')}<br><span class="m">${r.items.map(esc).join(' · ')}</span></li>`).join('')+'</ol>';
+  out.innerHTML=h;
+ }catch(e){out.innerHTML=`<p class="err">Failed: ${esc(e.message)}</p>`}
+ go.disabled=false;go.textContent='Convert'};
+</script></body></html>

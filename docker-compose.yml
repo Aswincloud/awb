@@ -1,0 +1,9 @@
+services:
+  awb:
+    build: .
+    container_name: awb
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8097:8000"
+    volumes:
+      - ./data:/data

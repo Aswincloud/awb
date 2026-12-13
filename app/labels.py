@@ -1,0 +1,186 @@
+"""Shipping-label PDF -> 4x6 label PDF, plus AWB -> order/items extraction.
+
+Handles:
+  * Amazon Easy Ship A4 PDFs: pages alternate [label image page, invoice page].
+    The label is a 2:3 raster image (already 4x6 shaped) placed on A4.
+  * Flipkart A4 PDFs: label in the top part of each page, Tax Invoice below.
+  * Anything else: the whole page is fitted onto 4x6 (so nothing is lost).
+"""
+import re
+import fitz  # PyMuPDF
+import zxingcpp
+from PIL import Image
+
+W, H = 288, 432  # 4x6 inch in points
+
+COL = ['BLACK', 'WHITE', 'RED', 'BLUE', 'GOLD', 'GREEN', 'BROWN', 'ORANGE',
+       'PURPLE', 'GREY', 'SILVER', 'PINK', 'YELLOW']
+
+
+def ps5_variant(sku):
+    """Variant name Aswin uses for PS5 stands, from the SKU (never from the title)."""
+    u = sku.upper()
+    if 'PS5' not in u:
+        return ''
+    parts = u.split('-')
+    col = next((c for c in COL if c in parts), 'DARK PURPLE' if 'DPURPLE' in u else '')
+    if 'SLIM' in u and 'HEX' in u:
+        k = 'Slim disk Hex stand'
+    elif 'HEX' in u:
+        k = 'Normal Hex stand'
+    elif 'DISC-STAND' in u:
+        k = 'Disc stand'
+    elif 'SLIM' in u:
+        k = 'Slim stand'
+    elif 'PRO' in u:
+        k = 'Pro stand'
+    elif 'DIGITAL' in u:
+        k = 'Digital stand'
+    else:
+        k = 'PS5 stand'
+    return f'{k} · {col}'.strip(' ·')
+
+
+def classify(page):
+    t = page.get_text()
+    if 'Tax Invoice' in t and re.search(r'AWB No', t):
+        return 'fk'
+    if 'Order Number:' in t and 'Tax Invoice' in t:
+        return 'amz_inv'
+    if len(t.strip()) < 5 and page.get_images():
+        return 'amz_label'
+    return 'other'
+
+
+def _decode(page, clip, want=r'^\d{8,20}$'):
+    """Return the topmost linear barcode in clip whose text matches `want`."""
+    pix = page.get_pixmap(clip=clip, dpi=220, colorspace=fitz.csGRAY)
+    img = Image.frombytes('L', (pix.width, pix.height), pix.samples)
+    best = None
+    for b in zxingcpp.read_barcodes(img):
+        if b.format in (zxingcpp.BarcodeFormat.QRCode, zxingcpp.BarcodeFormat.DataMatrix):
+            continue
+        if re.match(want, b.text):
+            y = b.position.top_left.y
+            if best is None or y < best[0]:
+                best = (y, b.text)
+    return best[1] if best else ''
+
+
+def _qty_near(words, y, header_words=('Qty', 'QTY')):
+    """Digit word under the Qty column header, on the row nearest to y."""
+    hdr = [w for w in words if w[4] in header_words]
+    if not hdr:
+        return 1
+    hx0, hx1 = hdr[0][0] - 12, hdr[0][2] + 12
+    cands = [w for w in words if w[4].isdigit() and len(w[4]) < 4 and w[0] >= hx0 and w[2] <= hx1 and w[1] > hdr[0][3]]
+    if not cands:
+        return 1
+    w = min(cands, key=lambda w: abs((w[1] + w[3]) / 2 - y))
+    return int(w[4]) if abs((w[1] + w[3]) / 2 - y) < 45 else 1
+
+
+def parse_amz_invoice(page):
+    t = page.get_text()
+    m = re.search(r'Order Number:\s*([\d-]{15,})', t)
+    order = m.group(1) if m else ''
+    words = page.get_text('words')
+    items = []
+    flat = re.sub(r'\s+', ' ', t)
+    for m in re.finditer(r'\|\s*(B0[A-Z0-9]{8})\s*\(\s*([A-Za-z0-9_.\-]+)\s*\)', flat):
+        asin, sku = m.group(1), m.group(2)
+        aw = [w for w in words if w[4] == asin]
+        y = (aw[0][1] + aw[0][3]) / 2 if aw else 0
+        # description = flattened text between the previous row marker and the ASIN
+        pre = flat[:m.start()]
+        desc = re.split(r'Amount Amount|Tax Type|\bINR\b|₹[\d,.]+ ₹[\d,.]+ \d+% \w+ ₹[\d,.]+ ₹[\d,.]+', pre)[-1]
+        desc = re.sub(r'^\s*(Sl\.|No|Description|Qty|Unit|Price|Net|Tax|Rate|Type|Total|Amount|\s)+', '', desc)
+        desc = re.sub(r'^\s*\d+\s+', '', desc).strip()
+        items.append({'sku': sku, 'asin': asin, 'qty': _qty_near(words, y), 'title': desc[:120]})
+    return order, items
+
+
+def flipkart_label_rect(page):
+    """Bounding box of everything above the 'Tax Invoice' heading."""
+    hits = page.search_for('Tax Invoice')
+    cut = min(r.y0 for r in hits) - 2 if hits else page.rect.height / 2
+    rects = []
+    for d in page.get_drawings():
+        if d['rect'].y1 <= cut and d['rect'].width < page.rect.width * 0.95:
+            rects.append(d['rect'])
+    for b in page.get_text('blocks'):
+        r = fitz.Rect(b[:4])
+        if r.y1 <= cut:
+            rects.append(r)
+    for img in page.get_images(full=True):
+        for r in page.get_image_rects(img[0]):
+            if r.y1 <= cut:
+                rects.append(r)
+    if not rects:
+        return fitz.Rect(0, 0, page.rect.width, cut), cut
+    u = fitz.Rect(rects[0])
+    for r in rects[1:]:
+        u |= r
+    return (u + (-3, -3, 3, 3)) & page.rect, cut
+
+
+def parse_flipkart(page, label_rect, cut):
+    t = page.get_text(clip=label_rect)
+    full = page.get_text()
+    awb = (re.search(r'AWB No\.?\s*:?\s*(\w{8,25})', t) or re.search(r'AWB No\.?\s*:?\s*(\w{8,25})', full))
+    order = re.search(r'\b(OD\d{12,})', full)
+    cod = bool(re.search(r'\bCOD\b', t)) and not re.search(r'\bPREPAID\b', t)
+    words = page.get_text('words', clip=label_rect)
+    items = []
+    for m in re.finditer(r'(?m)^\s*(?:\d+\s+)?([A-Z0-9][A-Z0-9_.\-]{5,})\s*\|\s*(.*)$', page.get_text(clip=label_rect, sort=True)):
+        sku = m.group(1)
+        sw = [w for w in words if w[4] == sku or w[4].startswith(sku)]
+        y = (sw[0][1] + sw[0][3]) / 2 if sw else 0
+        items.append({'sku': sku, 'qty': _qty_near(words, y), 'title': m.group(2).strip()[:120]})
+    return {'awb': awb.group(1) if awb else '', 'order': order.group(1) if order else '',
+            'channel': 'Flipkart', 'cod': cod, 'items': items}
+
+
+def convert(pdf_bytes, include_invoices=False):
+    """Return (pdf_bytes_4x6, records, stats)."""
+    src = fitz.open(stream=pdf_bytes, filetype='pdf')
+    out = fitz.open()
+    records, stats = [], {'labels': 0, 'invoices': 0, 'other': 0, 'pages': len(src)}
+    pending = None  # Amazon label waiting for its invoice page
+
+    def page4x6(pno, clip=None, rotate=0):
+        p = out.new_page(width=W, height=H)
+        p.show_pdf_page(p.rect, src, pno, clip=clip, keep_proportion=True, rotate=rotate)
+
+    for pno, page in enumerate(src):
+        kind = classify(page)
+        if kind == 'amz_label':
+            imgs = page.get_images(full=True)
+            rect = max((r for i in imgs for r in page.get_image_rects(i[0])), key=lambda r: r.get_area())
+            page4x6(pno, rect, rotate=90 if rect.width > rect.height else 0)
+            stats['labels'] += 1
+            pending = {'awb': _decode(page, rect), 'channel': 'Amazon', 'cod': None, 'items': [], 'order': ''}
+            records.append(pending)
+        elif kind == 'amz_inv':
+            order, items = parse_amz_invoice(page)
+            if pending is not None and not pending['order']:
+                pending['order'], pending['items'] = order, items
+                pending = None
+            if include_invoices:
+                page4x6(pno)
+                stats['invoices'] += 1
+        elif kind == 'fk':
+            rect, cut = flipkart_label_rect(page)
+            page4x6(pno, rect)
+            stats['labels'] += 1
+            records.append(parse_flipkart(page, rect, cut))
+            if include_invoices:
+                page4x6(pno, fitz.Rect(0, cut, page.rect.width, page.rect.height))
+                stats['invoices'] += 1
+        else:
+            page4x6(pno)
+            stats['other'] += 1
+    for r in records:
+        for it in r['items']:
+            it['variant'] = ps5_variant(it['sku'])
+    return out.tobytes(garbage=3, deflate=True), records, stats

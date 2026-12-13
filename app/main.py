@@ -1,0 +1,133 @@
+"""awb.aswincloud.com: Pack Check scanner + shipping PDF -> 4x6 label converter.
+LAN / tailnet only (see nginx/awb.conf)."""
+import json, os, re, time, threading
+from pathlib import Path
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from labels import convert
+
+DATA = Path(os.environ.get('DATA', '/data'))
+STORE, ENRICH = DATA / 'awb.json', DATA / 'enrich.json'
+IMG, OUT = DATA / 'img', DATA / 'out'
+for d in (IMG, OUT):
+    d.mkdir(parents=True, exist_ok=True)
+STATIC = Path(__file__).parent / 'static'
+KEEP_DAYS = 45
+lock = threading.Lock()
+app = FastAPI(docs_url=None, redoc_url=None)
+
+
+def load(p, default):
+    try:
+        return json.loads(p.read_text())
+    except Exception:
+        return default
+
+
+def safe(sku):
+    return re.sub(r'[^A-Za-z0-9_-]', '_', sku)
+
+
+def image_for(sku):
+    """img/<SKU>.jpg, else the longest known SKU that is a prefix of this one
+    (Flipkart adds -01 etc.), else ''."""
+    names = {p.stem: p.name for p in IMG.glob('*.jpg')}
+    s = safe(sku)
+    if s in names:
+        return 'img/' + names[s]
+    best = max((k for k in names if s.startswith(k) or k.startswith(s)), key=len, default='')
+    return 'img/' + names[best] if best else ''
+
+
+@app.get('/')
+def scanner():
+    return FileResponse(STATIC / 'index.html', headers={'Cache-Control': 'no-cache'})
+
+
+@app.get('/convert')
+def convert_page():
+    return FileResponse(STATIC / 'convert.html', headers={'Cache-Control': 'no-cache'})
+
+
+@app.get('/data.json')
+def data():
+    store = load(STORE, {})
+    enrich = load(ENRICH, {})
+    out = {}
+    for awb, r in store.items():
+        r = {**r, **enrich.get(awb, {}), **enrich.get(r.get('order', ''), {})}
+        for it in r.get('items', []):
+            it['image'] = image_for(it['sku'])
+        out[awb] = r
+    return JSONResponse({'built': time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime()), 'awb': out},
+                        headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/convert')
+async def api_convert(files: list[UploadFile] = File(...), invoices: bool = Form(False)):
+    import fitz
+    merged, allrec, stats = fitz.open(), [], {'labels': 0, 'invoices': 0, 'other': 0, 'pages': 0, 'files': 0}
+    for f in files:
+        b = await f.read()
+        if not b.startswith(b'%PDF'):
+            raise HTTPException(400, f'{f.filename} is not a PDF')
+        try:
+            pdf, recs, st = convert(b, invoices)
+        except Exception as e:
+            raise HTTPException(400, f'{f.filename}: could not read ({e})')
+        merged.insert_pdf(fitz.open(stream=pdf, filetype='pdf'))
+        allrec += recs
+        stats['files'] += 1
+        for k in ('labels', 'invoices', 'other', 'pages'):
+            stats[k] += st[k]
+    now = time.time()
+    with lock:
+        store = load(STORE, {})
+        for r in allrec:
+            if r['awb']:
+                r['added'] = now
+                store[r['awb']] = r
+        store = {k: v for k, v in store.items() if now - v.get('added', now) < KEEP_DAYS * 86400}
+        STORE.write_text(json.dumps(store, ensure_ascii=False))
+    for p in OUT.glob('*.pdf'):
+        if now - p.stat().st_mtime > 7 * 86400:
+            p.unlink()
+    name = time.strftime('labels-4x6-%Y%m%d-%H%M%S.pdf', time.localtime(now))
+    (OUT / name).write_bytes(merged.tobytes(garbage=3, deflate=True))
+    missing = sorted({it['sku'] for r in allrec for it in r['items'] if not image_for(it['sku'])})
+    return {'pdf': 'out/' + name, 'stats': stats, 'missing_images': missing,
+            'no_awb': stats['labels'] - sum(1 for r in allrec if r['awb']),
+            'records': [{'awb': r['awb'], 'order': r['order'], 'channel': r['channel'],
+                         'items': [f"{it['qty']}× {it['variant'] or it['sku']}" for it in r['items']]} for r in allrec]}
+
+
+@app.get('/out/{name}')
+def out_pdf(name: str):
+    p = OUT / Path(name).name
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type='application/pdf', filename=p.name,
+                        content_disposition_type='inline')
+
+
+@app.get('/img/{name}')
+def img(name: str):
+    p = IMG / Path(name).name
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, headers={'Cache-Control': 'max-age=3600'})
+
+
+@app.post('/api/image')
+async def api_image(sku: str = Form(...), file: UploadFile = File(...)):
+    """Set the product photo for a SKU (taken from the phone in the scanner)."""
+    from PIL import Image, ImageOps
+    import io
+    im = ImageOps.exif_transpose(Image.open(io.BytesIO(await file.read()))).convert('RGB')
+    im.thumbnail((800, 800))
+    im.save(IMG / (safe(sku) + '.jpg'), quality=85)
+    return {'ok': True, 'image': 'img/' + safe(sku) + '.jpg'}
+
+
+app.mount('/', StaticFiles(directory=STATIC), name='static')

@@ -1,0 +1,6 @@
+fastapi==0.115.*
+uvicorn[standard]==0.32.*
+python-multipart==0.0.*
+pymupdf==1.25.*
+zxing-cpp==2.3.*
+pillow==11.*

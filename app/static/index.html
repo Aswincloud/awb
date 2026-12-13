@@ -1,0 +1,60 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pack Check</title>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;background:#111;color:#eee;text-align:center}
+#cam{position:relative;width:100%;max-height:38vh;overflow:hidden;background:#000}
+video{width:100%;max-height:38vh;object-fit:contain;display:block}
+#line{position:absolute;left:8%;right:8%;top:50%;height:2px;background:#f33}
+#st{padding:6px;font-size:14px;color:#aaa}
+#res{padding:8px}
+#res img{max-width:46%;max-height:30vh;border-radius:10px;background:#fff;margin:4px}
+.ok{background:#0a3}.bad{background:#a00}.done{background:#a60}
+#banner{font-size:20px;font-weight:700;padding:10px;border-radius:8px;margin:6px}
+.t{font-size:18px;margin:6px 0}.m{font-size:13px;color:#aaa}
+.q{font-size:28px;font-weight:800;color:#ff0}
+form{padding:6px}input{font-size:18px;padding:8px;width:60%}button{font-size:18px;padding:8px 14px}
+label.btn{display:inline-block;padding:10px 14px;background:#333;border-radius:8px;margin:6px}
+#nav{padding:8px;font-size:15px;display:flex;justify-content:space-between;background:#222}#nav a{color:#6cf;text-decoration:none}
+.add{display:inline-block;padding:8px 12px;background:#06c;border-radius:8px;margin:6px;font-size:15px}
+</style></head><body>
+<div id="nav"><b>📦 Pack Check</b> <a href="convert">🖨️ PDF → 4×6 labels</a></div>
+<div id="cam"><video id="v" playsinline muted></video><div id="line"></div></div>
+<div id="st">Starting camera…</div>
+<label class="btn" id="photo" style="display:none">📷 Scan from photo<input type="file" accept="image/*" capture="environment" id="file" hidden></label>
+<form id="f"><input id="awb" inputmode="numeric" placeholder="Type AWB / order ID"><button>Check</button></form>
+<div id="res"></div>
+<script src="zxing.min.js"></script>
+<script>
+const st=document.getElementById('st'),res=document.getElementById('res'),v=document.getElementById('v');
+let lastCode='',data={},last='',lastT=0,packed=JSON.parse(localStorage.packed||'{}');
+async function load(){try{data=await (await fetch('data.json?'+Date.now())).json()}catch(e){st.textContent='Could not load data.json'}}
+function beep(ok){try{const a=new AudioContext(),o=a.createOscillator();o.frequency.value=ok?880:220;o.connect(a.destination);o.start();setTimeout(()=>{o.stop();a.close()},ok?150:500)}catch(e){}
+ if(navigator.vibrate)navigator.vibrate(ok?80:[200,100,200])}
+function find(code){code=String(code).trim().replace(/\s/g,'');
+ if(data.awb&&data.awb[code])return data.awb[code];
+ for(const k in (data.awb||{})){const r=data.awb[k];if(r.order===code||(code.length>=10&&(k.endsWith(code)||code.endsWith(k))))return r}
+ return null}
+async function show(code){lastCode=code;
+ const now=Date.now();if(code===last&&now-lastT<4000)return;last=code;lastT=now;
+ await load();const r=find(code);
+ if(!r){beep(false);res.innerHTML=`<div id="banner" class="bad">NOT FOUND</div><div class="m">${code}</div><div class="m">Not in the label list yet. Upload the label PDF on the 4×6 page first.</div>`;return}
+ beep(true);const k=r.awb||code;const dup=packed[k];packed[k]=now;localStorage.packed=JSON.stringify(packed);
+ let h=r.cancelled?`<div id="banner" class="bad">❌ ORDER CANCELLED — DON'T SHIP</div>`:`<div id="banner" class="${dup?'done':'ok'}">${dup?'ALREADY SCANNED '+new Date(dup).toLocaleTimeString():'✓ '+(r.channel||'')+' order'}</div>`;
+ for(const it of r.items){const im=(it.images||[it.image]).filter(Boolean);h+=`<div>${im.length?im.map(s=>`<img src="${s}">`).join(''):`<label class="add">📷 Add product photo<input type="file" accept="image/*" capture="environment" hidden onchange="addImg(this,'${it.sku}')"></label>`}</div><div class="q">× ${it.qty}</div><div class="t">${it.variant||''}</div><div class="m">${it.title||''}<br>${it.sku||''}</div>`}
+ h+=`<div class="m">Order ${r.order||''} · AWB ${k}${r.shipby?' · ship by '+r.shipby:''}${r.cod?' · <b>COD</b>':''}</div>`;
+ res.innerHTML=h}
+document.getElementById('f').onsubmit=e=>{e.preventDefault();last='';show(document.getElementById('awb').value)};
+const hints=new Map();const reader=new ZXing.BrowserMultiFormatReader();
+document.getElementById('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;const u=URL.createObjectURL(f);
+ try{const img=new Image();img.src=u;await img.decode();const r=await reader.decodeFromImage(img);last='';show(r.getText())}catch(x){st.textContent='No barcode found in photo, try again closer'}};
+async function start(){await load();
+ if(!window.isSecureContext||!navigator.mediaDevices){st.textContent='Live camera needs the https link. Use photo scan or type.';document.getElementById('photo').style.display='inline-block';document.getElementById('cam').style.display='none';return}
+ try{const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});v.srcObject=s;await v.play()}catch(e){st.textContent='Camera blocked: '+e.message;document.getElementById('photo').style.display='inline-block';return}
+ st.textContent=`Point at the AWB barcode · ${Object.keys(data.awb||{}).length} labels loaded`;
+ if('BarcodeDetector' in window){const bd=new BarcodeDetector({formats:['code_128','code_39','qr_code','ean_13','data_matrix']});
+  const loop=async()=>{try{const b=await bd.detect(v);for(const x of b){if(find(x.rawValue)||/^\d{10,14}$/.test(x.rawValue)){show(x.rawValue);break}}}catch(e){}setTimeout(loop,250)};loop()}
+ else{reader.decodeFromVideoElementContinuously(v,(r)=>{if(r)show(r.getText())})}}
+async function addImg(inp,sku){const f=inp.files[0];if(!f)return;const fd=new FormData();fd.append('sku',sku);fd.append('file',f);
+ st.textContent='Saving photo…';const r=await fetch('api/image',{method:'POST',body:fd});st.textContent=r.ok?'Photo saved for '+sku:'Photo upload failed';last='';if(r.ok)show(lastCode)}
+start();
+</script></body></html>
