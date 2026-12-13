@@ -68,18 +68,16 @@ def data():
 @app.post('/api/convert')
 async def api_convert(files: list[UploadFile] = File(...)):
     import fitz
-    merged, minv, allrec, stats = fitz.open(), fitz.open(), [], {'labels': 0, 'invoices': 0, 'other': 0, 'pages': 0, 'files': 0}
+    merged, allrec, stats = fitz.open(), [], {'labels': 0, 'invoices': 0, 'other': 0, 'pages': 0, 'files': 0}
     for f in files:
         b = await f.read()
         if not b.startswith(b'%PDF'):
             raise HTTPException(400, f'{f.filename} is not a PDF')
         try:
-            pdf, ipdf, recs, st = convert(b)
+            pdf, recs, st = convert(b)
         except Exception as e:
             raise HTTPException(400, f'{f.filename}: could not read ({e})')
         merged.insert_pdf(fitz.open(stream=pdf, filetype='pdf'))
-        if ipdf:
-            minv.insert_pdf(fitz.open(stream=ipdf, filetype='pdf'))
         allrec += recs
         stats['files'] += 1
         for k in ('labels', 'invoices', 'other', 'pages'):
@@ -96,13 +94,10 @@ async def api_convert(files: list[UploadFile] = File(...)):
     for p in OUT.glob('*.pdf'):
         if now - p.stat().st_mtime > 7 * 86400:
             p.unlink()
-    ts = time.strftime('%Y%m%d-%H%M%S', time.localtime(now))
-    name, iname = f'labels-4x6-{ts}.pdf', f'invoices-a4-{ts}.pdf'
+    name = time.strftime('labels-4x6-%Y%m%d-%H%M%S.pdf', time.localtime(now))
     (OUT / name).write_bytes(merged.tobytes(garbage=3, deflate=True))
-    if len(minv):
-        (OUT / iname).write_bytes(minv.tobytes(garbage=3, deflate=True))
     missing = sorted({it['sku'] for r in allrec for it in r['items'] if not image_for(it['sku'])})
-    return {'pdf': 'out/' + name, 'invoices_pdf': ('out/' + iname) if len(minv) else '', 'stats': stats, 'missing_images': missing,
+    return {'pdf': 'out/' + name, 'stats': stats, 'missing_images': missing,
             'no_awb': stats['labels'] - sum(1 for r in allrec if r['awb']),
             'records': [{'awb': r['awb'], 'order': r['order'], 'channel': r['channel'],
                          'items': [f"{it['qty']}× {it['variant'] or it['sku']}" for it in r['items']]} for r in allrec]}
