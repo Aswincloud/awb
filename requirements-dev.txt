@@ -1,0 +1,6 @@
+# Test-only dependencies (CI + local). Runtime deps stay in requirements.txt.
+-r requirements.txt
+pytest==9.0.3
+httpx==0.28.1
+pytest-playwright==0.7.2
+playwright==1.65.2

@@ -1,0 +1,280 @@
+"""app/main.py through FastAPI's TestClient, with DATA in a temp dir and no real printer."""
+import importlib
+import io
+import json
+import os
+import sys
+import time
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from PIL import Image
+
+import synth
+
+DAY = 86400
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    """Fresh `main` module bound to tmp_path as DATA."""
+    monkeypatch.setenv('DATA', str(tmp_path))
+    monkeypatch.setenv('PRINTER_URI', 'ipp://127.0.0.1:9/printers/none')
+    main = importlib.reload(sys.modules['main']) if 'main' in sys.modules else importlib.import_module('main')
+    assert main.DATA == tmp_path
+    import printer
+
+    def no_printer(*a, **kw):
+        raise AssertionError('tests must not reach a printer')
+    monkeypatch.setattr(printer, 'send', no_printer)
+    main.client = TestClient(main.app)
+    return main
+
+
+def upload(app, *files):
+    return app.client.post('/api/convert', files=[('files', (n, b, 'application/pdf')) for n, b in files])
+
+
+def png(w, h, color=(200, 30, 30)):
+    buf = io.BytesIO()
+    Image.new('RGB', (w, h), color).save(buf, 'PNG')
+    return buf.getvalue()
+
+
+# ---------- pages ----------
+
+def test_pages_served(app):
+    for path in ('/', '/convert'):
+        r = app.client.get(path)
+        assert r.status_code == 200 and 'PDF → 4×6 labels' in r.text
+    r = app.client.get('/scan')
+    assert r.status_code == 200 and '<title>Pack Check</title>' in r.text
+    assert r.headers['cache-control'] == 'no-cache'
+
+
+# ---------- /api/convert ----------
+
+def test_convert_rejects_non_pdf(app):
+    r = upload(app, ('notes.txt', b'hello'))
+    assert r.status_code == 400 and r.json()['detail'] == 'notes.txt is not a PDF'
+
+
+def test_convert_rejects_broken_pdf(app):
+    r = upload(app, ('broken.pdf', b'%PDF-1.7 garbage'))
+    assert r.status_code == 400 and r.json()['detail'].startswith('broken.pdf: could not read')
+
+
+def test_convert_writes_store_and_pdf(app):
+    r = upload(app, ('mixed.pdf', synth.mixed_pdf()))
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j['stats'] == {'labels': 2, 'invoices': 2, 'other': 1, 'pages': 4, 'files': 1}
+    assert j['no_awb'] == 0
+    assert j['missing_images'] == sorted(['SKU-PS5-SLIM-HEX-BLACK', 'PS5-DISC-STAND-WHITE', 'PS5-PRO-STAND-DPURPLE-01'])
+    assert j['records'] == [
+        {'awb': synth.AMZ_AWB, 'order': synth.AMZ_ORDER, 'channel': 'Amazon',
+         'items': ['2× Slim disk Hex stand · BLACK', '1× Disc stand · WHITE']},
+        {'awb': synth.FK_AWB, 'order': synth.FK_ORDER, 'channel': 'Flipkart',
+         'items': ['3× Pro stand · DARK PURPLE']}]
+    pdf = app.DATA / j['pdf']
+    assert j['pdf'].startswith('out/labels-4x6-') and pdf.read_bytes().startswith(b'%PDF')
+    assert json.loads(pdf.with_suffix('.json').read_text()) == {
+        'kinds': ['label', 'invoice', 'label', 'invoice', 'other']}
+    store = json.loads(app.STORE.read_text())
+    assert set(store) == {synth.AMZ_AWB, synth.FK_AWB}
+    assert store[synth.FK_AWB]['cod'] is True and abs(store[synth.FK_AWB]['added'] - time.time()) < 60
+    assert [it['sku'] for it in store[synth.AMZ_AWB]['items']] == ['SKU-PS5-SLIM-HEX-BLACK', 'PS5-DISC-STAND-WHITE']
+    # the PDF link works
+    r = app.client.get('/' + j['pdf'])
+    assert r.status_code == 200 and r.headers['content-type'] == 'application/pdf'
+
+
+def test_convert_several_files_and_no_awb(app):
+    import fitz
+    doc = fitz.open()
+    doc.new_page(width=595, height=842).insert_image(fitz.Rect(40, 40, 340, 490), stream=synth.blank_png())
+    r = upload(app, ('a.pdf', synth.mixed_pdf()), ('b.pdf', doc.tobytes()))
+    j = r.json()
+    assert j['stats'] == {'labels': 3, 'invoices': 2, 'other': 1, 'pages': 5, 'files': 2}
+    assert j['no_awb'] == 1  # the barcode-less label
+    assert '' not in json.loads(app.STORE.read_text())
+
+
+def test_convert_prunes_old_records(app):
+    now = time.time()
+    app.STORE.write_text(json.dumps({
+        'OLD': {'awb': 'OLD', 'items': [], 'added': now - 46 * DAY},
+        'RECENT': {'awb': 'RECENT', 'items': [], 'added': now - 44 * DAY},
+        'UNDATED': {'awb': 'UNDATED', 'items': []}}))
+    assert upload(app, ('u.pdf', synth.unknown_pdf())).status_code == 200
+    assert set(json.loads(app.STORE.read_text())) == {'RECENT', 'UNDATED'}
+
+
+def test_convert_deletes_old_out_files(app):
+    old = time.time() - 8 * DAY
+    keep = time.time() - 6 * DAY
+    files = {n: app.OUT / n for n in ('old.pdf', 'old.json', 'new.pdf', 'new.json', 'old.txt')}
+    for n, p in files.items():
+        p.write_text('x')
+        os.utime(p, (old, old) if n.startswith('old') else (keep, keep))
+    assert upload(app, ('u.pdf', synth.unknown_pdf())).status_code == 200
+    assert not files['old.pdf'].exists() and not files['old.json'].exists()
+    assert files['new.pdf'].exists() and files['new.json'].exists()
+    assert files['old.txt'].exists()  # only .pdf / .json are cleaned up
+
+
+# ---------- /api/print ----------
+
+@pytest.fixture
+def converted(app):
+    return upload(app, ('mixed.pdf', synth.mixed_pdf())).json()['pdf']
+
+
+@pytest.fixture
+def sent(app, monkeypatch):
+    import printer
+    calls = []
+
+    def fake_send(data, job_name='awb labels', uri=None):
+        calls.append({'data': data, 'job_name': job_name})
+        return 7
+    monkeypatch.setattr(printer, 'send', fake_send)
+    return calls
+
+
+def test_print_missing_pdf(app, sent):
+    r = app.client.post('/api/print', data={'pdf': 'out/nope.pdf'})
+    assert r.status_code == 404 and sent == []
+
+
+def test_print_all_pages(app, converted, sent):
+    r = app.client.post('/api/print', data={'pdf': converted})
+    assert r.status_code == 200 and r.json() == {'job': 7, 'pages': 5}
+    [call] = sent
+    assert call['job_name'] == converted.split('/')[-1] and call['data'].count(b'CLS\r\n') == 5
+
+
+def test_print_labels_only_skips_invoices(app, converted, sent, monkeypatch):
+    import printer
+    seen = []
+    real = printer.to_tspl
+    monkeypatch.setattr(printer, 'to_tspl', lambda b, pages=None: seen.append(pages) or real(b, pages))
+    r = app.client.post('/api/print', data={'pdf': converted, 'invoices': 'false'})
+    assert r.status_code == 200 and r.json() == {'job': 7, 'pages': 3}
+    assert seen == [[0, 2, 4]]  # label, label, other
+    assert sent[0]['data'].count(b'CLS\r\n') == 3
+
+
+def test_print_labels_only_needs_kinds_sidecar(app, converted, sent):
+    (app.DATA / converted).with_suffix('.json').unlink()
+    r = app.client.post('/api/print', data={'pdf': converted, 'invoices': 'false'})
+    assert r.status_code == 409 and 'convert it again' in r.json()['detail'] and sent == []
+    # printing everything does not need the sidecar
+    assert app.client.post('/api/print', data={'pdf': converted}).status_code == 200
+
+
+def test_print_printer_error_is_502(app, converted, monkeypatch):
+    import printer
+
+    def boom(*a, **kw):
+        raise RuntimeError('cannot reach the print server on the Pi (refused)')
+    monkeypatch.setattr(printer, 'send', boom)
+    r = app.client.post('/api/print', data={'pdf': converted})
+    assert r.status_code == 502
+    assert r.json()['detail'] == 'Printer: cannot reach the print server on the Pi (refused)'
+
+
+# ---------- path traversal ----------
+
+@pytest.fixture
+def secrets(app):
+    """Files just outside out/ and img/ that must never be served."""
+    import fitz
+    doc = fitz.open()
+    doc.new_page(width=288, height=432)
+    (app.DATA / 'secret.pdf').write_bytes(doc.tobytes())
+    (app.DATA / 'secret.jpg').write_bytes(png(4, 4))
+    return app
+
+
+@pytest.mark.parametrize('url', ['/out/..%2Fsecret.pdf', '/out/..%2F..%2Fsecret.pdf', '/out/%2E%2E%2Fsecret.pdf',
+                                 '/img/..%2Fsecret.jpg', '/img/%2E%2E%2Fsecret.jpg', '/out/../secret.pdf',
+                                 '/..%2Fmain.py', '/main.py', '/labels.py'])
+def test_traversal_http(secrets, url):
+    assert secrets.client.get(url).status_code == 404
+
+
+def test_traversal_handlers_stay_in_their_dir(secrets):
+    app = secrets
+    for fn, name in ((app.out_pdf, '../secret.pdf'), (app.out_pdf, '/etc/passwd'),
+                     (app.img, '../secret.jpg'), (app.img, '../../../etc/passwd')):
+        with pytest.raises(HTTPException) as e:
+            fn(name)
+        assert e.value.status_code == 404
+    # the basename is looked up inside out/ only
+    (app.OUT / 'secret.pdf').write_bytes((app.DATA / 'secret.pdf').read_bytes())
+    assert app.out_pdf('../secret.pdf').path == app.OUT / 'secret.pdf'
+
+
+def test_traversal_print(secrets, sent):
+    app = secrets
+    for name in ('../secret.pdf', '../../secret.pdf', str(app.DATA / 'secret.pdf')):
+        r = app.client.post('/api/print', data={'pdf': name})
+        assert r.status_code == 404
+    assert sent == []
+
+
+# ---------- /api/image + image_for ----------
+
+def test_api_image_resizes_and_sanitises(app):
+    r = app.client.post('/api/image', data={'sku': '../../evil sku/1?.x'},
+                        files={'file': ('p.png', png(2000, 1000), 'image/png')})
+    assert r.status_code == 200
+    assert r.json() == {'ok': True, 'image': 'img/______evil_sku_1__x.jpg'}
+    saved = app.IMG / '______evil_sku_1__x.jpg'
+    assert list(app.IMG.iterdir()) == [saved]
+    im = Image.open(saved)
+    assert im.format == 'JPEG' and im.size == (800, 400)
+    small = app.client.post('/api/image', data={'sku': 'SMALL'}, files={'file': ('p.png', png(300, 200), 'image/png')})
+    assert small.status_code == 200 and Image.open(app.IMG / 'SMALL.jpg').size == (300, 200)  # never upscaled
+
+
+def test_image_for(app):
+    for n in ('PS5-HEX-BLACK', 'PS5-HEX', 'A_B', 'ABC-01'):
+        (app.IMG / f'{n}.jpg').write_bytes(png(2, 2))
+    assert app.image_for('PS5-HEX-BLACK') == 'img/PS5-HEX-BLACK.jpg'  # exact
+    assert app.image_for('PS5-HEX-BLACK-01') == 'img/PS5-HEX-BLACK.jpg'  # Flipkart -01 suffix, longest prefix
+    assert app.image_for('PS5-HEX-WHITE') == 'img/PS5-HEX.jpg'
+    assert app.image_for('A/B') == 'img/A_B.jpg'  # sanitised the same way as uploads
+    assert app.image_for('ABC') == 'img/ABC-01.jpg'  # known SKU extends this one
+    assert app.image_for('XYZ') == ''
+
+
+# ---------- /data.json ----------
+
+def test_data_json_merges_enrich(app):
+    (app.IMG / 'SKU-1.jpg').write_bytes(png(2, 2))
+    app.STORE.write_text(json.dumps({
+        '111': {'awb': '111', 'order': 'ORD-1', 'channel': 'Amazon', 'cod': None,
+                'items': [{'sku': 'SKU-1-01', 'qty': 1}]},
+        '222': {'awb': '222', 'order': 'ORD-2', 'channel': 'Flipkart', 'cod': False,
+                'items': [{'sku': 'NOPE', 'qty': 2}]},
+        '333': {'awb': '333', 'order': 'ORD-3', 'items': []}}))
+    app.ENRICH.write_text(json.dumps({
+        '111': {'shipby': '2026-12-16', 'cod': False},
+        'ORD-1': {'cod': True},  # order id wins over AWB
+        'ORD-2': {'cancelled': True}}))
+    r = app.client.get('/data.json')
+    assert r.status_code == 200 and r.headers['cache-control'] == 'no-store'
+    awb = r.json()['awb']
+    assert awb['111']['shipby'] == '2026-12-16' and awb['111']['cod'] is True
+    assert awb['111']['items'][0]['image'] == 'img/SKU-1.jpg'
+    assert awb['222']['cancelled'] is True and awb['222']['items'][0]['image'] == ''
+    assert 'cancelled' not in awb['333'] and 'shipby' not in awb['333']
+    assert r.json()['built'].endswith('UTC')
+
+
+def test_data_json_without_files(app):
+    r = app.client.get('/data.json')
+    assert r.status_code == 200 and r.json()['awb'] == {}

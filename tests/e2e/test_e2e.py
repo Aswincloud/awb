@@ -1,0 +1,170 @@
+"""Converter and Pack Check pages in a real browser (the camera is not exercised)."""
+import io
+import json
+import time
+
+from PIL import Image
+from playwright.sync_api import expect
+
+import synth
+
+XSS = '<img src=x onerror="window.__xss=1;alert(1)">'
+
+
+def seed(server, store, enrich=None, images=()):
+    now = time.time()
+    (server.data / 'awb.json').write_text(json.dumps({k: {'added': now, **v} for k, v in store.items()}))
+    if enrich is not None:
+        (server.data / 'enrich.json').write_text(json.dumps(enrich))
+    for sku in images:
+        buf = io.BytesIO()
+        Image.new('RGB', (60, 40), (30, 120, 200)).save(buf, 'JPEG')
+        (server.data / 'img' / f'{sku}.jpg').write_bytes(buf.getvalue())
+
+
+AMZ = {'awb': synth.AMZ_AWB, 'order': synth.AMZ_ORDER, 'channel': 'Amazon', 'cod': None,
+       'items': [{'sku': 'SKU-PS5-SLIM-HEX-BLACK', 'asin': 'B0ABCDEFGH', 'qty': 2,
+                  'title': 'Hexagon Stand for PS5 Slim, Black', 'variant': 'Slim disk Hex stand · BLACK'}]}
+FK = {'awb': synth.FK_AWB, 'order': synth.FK_ORDER, 'channel': 'Flipkart', 'cod': True,
+      'items': [{'sku': 'PS5-PRO-STAND-DPURPLE-01', 'qty': 3, 'title': 'Stand for PS5 Pro',
+                 'variant': 'Pro stand · DARK PURPLE'}]}
+
+
+def check(page, code):
+    page.fill('#awb', code)
+    page.click('#f button')
+
+
+# ---------- converter ----------
+
+def test_converter_upload(page, server):
+    page.goto(server.url + '/')
+    expect(page.locator('#go')).to_be_disabled()
+    page.set_input_files('#f', files=[{'name': 'mixed.pdf', 'mimeType': 'application/pdf', 'buffer': synth.mixed_pdf()}])
+    expect(page.locator('#fl')).to_have_text('mixed.pdf')
+    page.click('#go')
+    link = page.locator('a.open')
+    expect(link).to_be_visible()
+    # stats
+    expect(page.locator('#pr')).to_have_text('🖨️ Print 2 labels + 2 invoices')
+    page.uncheck('#inv')
+    expect(page.locator('#pr')).to_have_text('🖨️ Print 2 labels only')
+    expect(page.locator('#out')).to_contain_text('1 page(s) were not recognised as a label')
+    expect(page.locator('#out')).to_contain_text('No product photo yet for: PS5-DISC-STAND-WHITE')
+    # records with variants
+    items = page.locator('#out ol li')
+    expect(items).to_have_count(2)
+    expect(items.nth(0)).to_contain_text(f'Amazon · AWB {synth.AMZ_AWB} · {synth.AMZ_ORDER}')
+    expect(items.nth(0)).to_contain_text('2× Slim disk Hex stand · BLACK · 1× Disc stand · WHITE')
+    expect(items.nth(1)).to_contain_text(f'Flipkart · AWB {synth.FK_AWB} · {synth.FK_ORDER}')
+    expect(items.nth(1)).to_contain_text('3× Pro stand · DARK PURPLE')
+    # the 4x6 PDF link
+    href = link.get_attribute('href')
+    r = page.request.get(f'{server.url}/{href}')
+    assert r.status == 200 and r.headers['content-type'] == 'application/pdf' and r.body().startswith(b'%PDF')
+    # printing goes nowhere in tests: the error is shown, not swallowed
+    page.click('#pr')
+    expect(page.locator('#prs')).to_contain_text('Print failed: Printer: cannot reach the print server on the Pi',
+                                                  timeout=40000)
+    # the labels are now in Pack Check
+    page.goto(server.url + '/scan')
+    check(page, synth.FK_AWB)
+    expect(page.locator('#banner')).to_have_text('✓ Flipkart order')
+
+
+def test_converter_rejects_non_pdf(page, server):
+    page.goto(server.url + '/')
+    page.set_input_files('#f', files=[{'name': 'x.pdf', 'mimeType': 'application/pdf', 'buffer': b'not a pdf'}])
+    page.click('#go')
+    expect(page.locator('#out .err')).to_have_text('Failed: x.pdf is not a PDF')
+
+
+def test_converter_escapes_server_values(page, server):
+    """convert.html already escapes; prove it with hostile values in the API response."""
+    page.route('**/api/convert', lambda r: r.fulfill(json={
+        'pdf': 'out/x.pdf', 'stats': {'labels': 1, 'invoices': 0, 'other': 0, 'pages': 1, 'files': 1},
+        'missing_images': [XSS], 'no_awb': 0,
+        'records': [{'awb': XSS, 'order': XSS, 'channel': XSS, 'items': [XSS]}]}))
+    page.goto(server.url + '/')
+    page.set_input_files('#f', files=[{'name': 'a.pdf', 'mimeType': 'application/pdf', 'buffer': synth.unknown_pdf()}])
+    page.click('#go')
+    expect(page.locator('#out ol li')).to_contain_text(XSS)
+    expect(page.locator('#out img')).to_have_count(0)
+    assert page.evaluate('window.__xss') is None
+
+
+# ---------- Pack Check (manual AWB form) ----------
+
+def test_scan_shows_product_qty_variant(page, server):
+    seed(server, {synth.AMZ_AWB: AMZ, synth.FK_AWB: FK},
+         {synth.AMZ_AWB: {'shipby': '2026-12-16'}}, images=['SKU-PS5-SLIM-HEX-BLACK'])
+    page.goto(server.url + '/scan')
+    check(page, synth.AMZ_AWB)
+    expect(page.locator('#banner')).to_have_text('✓ Amazon order')
+    expect(page.locator('#banner')).to_have_class('ok')
+    expect(page.locator('#res .q')).to_have_text('× 2')
+    expect(page.locator('#res .t')).to_have_text('Slim disk Hex stand · BLACK')
+    expect(page.locator('#res')).to_contain_text('Hexagon Stand for PS5 Slim, Black')
+    expect(page.locator('#res')).to_contain_text('SKU-PS5-SLIM-HEX-BLACK')
+    expect(page.locator('#res')).to_contain_text(f'Order {synth.AMZ_ORDER} · AWB {synth.AMZ_AWB} · ship by 2026-12-16')
+    img = page.locator('#res img')
+    expect(img).to_have_attribute('src', 'img/SKU-PS5-SLIM-HEX-BLACK.jpg')
+    page.wait_for_function("document.querySelector('#res img').naturalWidth > 0")
+    # by Flipkart order id; no photo yet -> "Add product photo"
+    check(page, synth.FK_ORDER)
+    expect(page.locator('#banner')).to_have_text('✓ Flipkart order')
+    expect(page.locator('#res .q')).to_have_text('× 3')
+    expect(page.locator('#res .t')).to_have_text('Pro stand · DARK PURPLE')
+    expect(page.locator('#res')).to_contain_text('COD')
+    expect(page.locator('#res label.add')).to_contain_text('Add product photo')
+    expect(page.locator('#res label.add input')).to_have_attribute('data-sku', 'PS5-PRO-STAND-DPURPLE-01')
+
+
+def test_scan_repeat_warning(page, server):
+    seed(server, {synth.AMZ_AWB: AMZ})
+    page.goto(server.url + '/scan')
+    check(page, synth.AMZ_AWB)
+    expect(page.locator('#banner')).to_have_text('✓ Amazon order')
+    check(page, synth.AMZ_AWB)
+    expect(page.locator('#banner')).to_contain_text('ALREADY SCANNED')
+    expect(page.locator('#banner')).to_have_class('done')
+
+
+def test_scan_cancelled_warning(page, server):
+    seed(server, {synth.FK_AWB: FK}, {synth.FK_ORDER: {'cancelled': True}})
+    page.goto(server.url + '/scan')
+    check(page, synth.FK_AWB)
+    expect(page.locator('#banner')).to_have_text("❌ ORDER CANCELLED — DON'T SHIP")
+    expect(page.locator('#banner')).to_have_class('bad')
+
+
+def test_scan_not_found(page, server):
+    seed(server, {synth.AMZ_AWB: AMZ})
+    page.goto(server.url + '/scan')
+    check(page, '999999999999')
+    expect(page.locator('#banner')).to_have_text('NOT FOUND')
+    expect(page.locator('#res')).to_contain_text('999999999999')
+
+
+def test_scan_escapes_parsed_text(page, server):
+    """Item text comes from parsed PDFs: it must render as text and never run."""
+    sku = "X');window.__xss=1;//"
+    seed(server, {'111111111111': {'awb': '111111111111', 'order': XSS, 'channel': XSS, 'cod': False,
+                                    'items': [{'sku': sku, 'qty': XSS, 'title': XSS, 'variant': '<b>bold</b>'}]}},
+         {'111111111111': {'shipby': XSS}})
+    page.goto(server.url + '/scan')
+    check(page, '111111111111')
+    res = page.locator('#res')
+    expect(page.locator('#res .t')).to_have_text('<b>bold</b>')
+    expect(res).to_contain_text(XSS)
+    expect(res).to_contain_text(sku)
+    expect(page.locator('#res img')).to_have_count(0)
+    expect(page.locator('#res b')).to_have_count(0)
+    expect(page.locator('#res label.add input')).to_have_attribute('data-sku', sku)
+    # typed / scanned codes are escaped too
+    check(page, XSS)
+    expect(page.locator('#banner')).to_have_text('NOT FOUND')
+    expect(res).to_contain_text(XSS)
+    expect(page.locator('#res img')).to_have_count(0)
+    page.wait_for_timeout(300)
+    assert page.evaluate('window.__xss') is None
