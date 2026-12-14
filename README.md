@@ -34,3 +34,7 @@ First time the printer is connected: plug it in, load the labels, then on the Pi
 `./pi-add-printer.sh`. Then hit Print on a small batch.
 If the output is upside down, set `TSPL_DIRECTION: 0`; too light or dark, `TSPL_DENSITY` (0-15);
 continuous (no-gap) roll, `TSPL_GAP: "0,0"`. Restart with `docker compose up -d`.
+
+The printer speaks TSPL (confirmed from Helett's own Linux driver, `aiyinex-printer-driver` 3.0.2,
+whose CUPS filter emits the same SIZE/GAP/DENSITY/BITMAP/PRINT commands; its defaults are also gap
+labels, density 8). That driver has an arm64 .deb and is a fallback only if raw TSPL ever misbehaves.
