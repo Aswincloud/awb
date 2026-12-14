@@ -67,8 +67,11 @@ def send(data, job_name='awb labels', uri=URI):
            + _attr(0x49, 'document-format', 'application/vnd.cups-raw')
            + b'\x03' + data)
     http = uri.replace('ipp://', 'http://', 1).replace('ipps://', 'https://', 1)
-    r = urllib.request.urlopen(urllib.request.Request(
-        http, req, {'Content-Type': 'application/ipp'}), timeout=30).read()
+    try:
+        r = urllib.request.urlopen(urllib.request.Request(
+            http, req, {'Content-Type': 'application/ipp'}), timeout=30).read()
+    except OSError as e:
+        raise RuntimeError(f'cannot reach the print server on the Pi ({getattr(e, "reason", e)})')
     status = struct.unpack('>H', r[2:4])[0]
     if status >= 0x0100:
         msg = {0x0406: 'printer queue not found on the Pi (not set up yet?)',
