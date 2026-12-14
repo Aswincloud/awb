@@ -106,18 +106,13 @@ async def api_convert(files: list[UploadFile] = File(...)):
                          'items': [f"{it['qty']}× {it['variant'] or it['sku']}" for it in r['items']]} for r in allrec]}
 
 
-OUT_NAME = re.compile(r'labels-4x6-\d{8}-\d{6}\.pdf')
-
-
-def out_file(name):
-    """A generated PDF in OUT by its name (path parts ignored), else 404."""
-    name = Path(name).name
-    if not OUT_NAME.fullmatch(name):
-        raise HTTPException(404, 'PDF not found')
-    p = (OUT / name).resolve()
-    if p.parent != OUT.resolve() or not p.exists():
+def out_file(name, pattern='labels-4x6-*.pdf'):
+    """A generated PDF in OUT, looked up by name among the files actually there
+    (the request never becomes part of a path), else 404."""
+    found = {p.name: p for p in OUT.glob(pattern)}.get(Path(name).name)
+    if found is None:
         raise HTTPException(404, 'PDF not found (older than 7 days?)')
-    return p
+    return found
 
 
 @app.post('/api/print')
@@ -143,9 +138,7 @@ def api_print(pdf: str = Form(...), invoices: bool = Form(True)):
 
 @app.get('/out/{name}')
 def out_pdf(name: str):
-    p = OUT / Path(name).name
-    if not p.exists():
-        raise HTTPException(404)
+    p = out_file(name, '*.pdf')
     return FileResponse(p, media_type='application/pdf', filename=p.name,
                         content_disposition_type='inline')
 
