@@ -10,6 +10,10 @@ Env (all optional):
   TSPL_DENSITY   8             darkness 0-15
   TSPL_SPEED     4             inches/s
   TSPL_DIRECTION 1             1 or 0: flips the print 180° if labels come out upside down
+  INVOICE_BOLD   2             invoice text weight: 0 = plain, 1 = slightly bolder, 2 = bold.
+                 A4 invoices are shrunk ~50% onto 4x6, so their small text ends up 1 dot thick,
+                 which thermal heads print faint/broken. Labels are always plain (barcode bar
+                 widths must not change).
 """
 import os, struct, urllib.request
 import fitz
@@ -18,21 +22,53 @@ DPI = 203
 URI = os.environ.get('PRINTER_URI', 'ipp://192.168.0.44:631/printers/helett')
 
 
-def _page_bitmap(page):
+def _gray(page, scale=1):
+    from PIL import Image
+    z = DPI / 72 * scale
+    pix = page.get_pixmap(matrix=fitz.Matrix(z, z), colorspace=fitz.csGRAY, alpha=False)
+    return Image.frombytes('L', (pix.width, pix.height), pix.samples)
+
+
+def render(page, bold=0):
+    """Page -> 1-bit PIL image at 203 dpi (black = 0).
+    Hard thresholds, never dithering, so text and bars stay solid and light grey
+    table shading stays white."""
+    from PIL import Image, ImageFilter
+    size = (round(page.rect.width / 72 * DPI), round(page.rect.height / 72 * DPI))
+    if bold == 1:   # 3x supersample, average down, dark-biased cut: strokes ~1.5 dots
+        im = _gray(page, 3).point(lambda v: 255 if v > 170 else 0).resize(size, Image.BOX)
+        im = im.point(lambda v: 255 if v > 200 else 0)
+    elif bold >= 2:  # 2x supersample, grow strokes by one sub-pixel: strokes >= 2 dots
+        im = _gray(page, 2).point(lambda v: 255 if v > 160 else 0)
+        im = im.filter(ImageFilter.MinFilter(3)).resize(size, Image.NEAREST)
+    else:
+        im = _gray(page).point(lambda v: 255 if v > 160 else 0)
+    if bold:
+        # Keep pictures (GST QR code, logo, signature) plain: thickening fills in QR modules.
+        plain = render(page, 0).convert('L')
+        k = DPI / 72
+        for info in page.get_image_info():
+            x0, y0, x1, y1 = info['bbox']
+            box = (max(0, int(x0 * k)), max(0, int(y0 * k)), min(size[0], int(x1 * k) + 1), min(size[1], int(y1 * k) + 1))
+            if box[2] > box[0] and box[3] > box[1]:
+                im.paste(plain.crop(box), box[:2])
+    return im.convert('1', dither=Image.Dither.NONE)
+
+
+def _page_bitmap(page, bold=0):
     """Page -> (width_bytes, height, bits) with 1 = no dot, 0 = black dot (TSPL BITMAP)."""
     from PIL import Image
-    pix = page.get_pixmap(matrix=fitz.Matrix(DPI / 72, DPI / 72), colorspace=fitz.csGRAY, alpha=False)
-    im = Image.frombytes('L', (pix.width, pix.height), pix.samples)
-    # Hard threshold, no dithering: keeps barcode bars crisp.
-    im = im.point(lambda v: 255 if v > 160 else 0).convert('1', dither=Image.Dither.NONE)
+    im = render(page, bold)
     wb = (im.width + 7) // 8
     canvas = Image.new('1', (wb * 8, im.height), 1)
     canvas.paste(im, (0, 0))
     return wb, im.height, canvas.tobytes()  # PIL '1': black = 0 bit, matches TSPL
 
 
-def to_tspl(pdf_bytes, pages=None):
-    """4x6 PDF -> TSPL job bytes, one label per page (only `pages`, 0-based, if given)."""
+def to_tspl(pdf_bytes, pages=None, bold_pages=()):
+    """4x6 PDF -> TSPL job bytes, one label per page (only `pages`, 0-based, if given).
+    Pages in bold_pages (the invoices) get INVOICE_BOLD text weight."""
+    bold = int(os.environ.get('INVOICE_BOLD', '2'))
     doc = fitz.open(stream=pdf_bytes, filetype='pdf')
     w_mm = doc[0].rect.width / 72 * 25.4
     h_mm = doc[0].rect.height / 72 * 25.4
@@ -46,7 +82,7 @@ def to_tspl(pdf_bytes, pages=None):
     for i, page in enumerate(doc):
         if pages is not None and i not in pages:
             continue
-        wb, h, bits = _page_bitmap(page)
+        wb, h, bits = _page_bitmap(page, bold if i in bold_pages else 0)
         out += [b'CLS\r\n', f'BITMAP 0,0,{wb},{h},0,'.encode(), bits, b'\r\nPRINT 1,1\r\n']
     return b''.join(out), (len(doc) if pages is None else len(pages))
 

@@ -115,12 +115,13 @@ def api_print(pdf: str = Form(...), invoices: bool = Form(True)):
     if not p.exists():
         raise HTTPException(404, 'PDF not found (older than 7 days?)')
     pages = None
+    kinds = load(p.with_suffix('.json'), {}).get('kinds')
     if not invoices:
-        kinds = load(p.with_suffix('.json'), {}).get('kinds')
         if kinds is None:
             raise HTTPException(409, 'This PDF was made before label-only printing existed; convert it again')
-        pages = [i for i, k in enumerate(kinds) if k != 'invoice']
-    data, pages = printer.to_tspl(p.read_bytes(), pages)
+        pages = {i for i, k in enumerate(kinds) if k != 'invoice'}
+    bold_pages = {i for i, k in enumerate(kinds or []) if k == 'invoice'}
+    data, pages = printer.to_tspl(p.read_bytes(), pages, bold_pages)
     try:
         job = printer.send(data, job_name=p.name)
     except Exception as e:
