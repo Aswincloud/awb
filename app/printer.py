@@ -10,7 +10,7 @@ Env (all optional):
   TSPL_DENSITY   8             darkness 0-15
   TSPL_SPEED     4             inches/s
   TSPL_DIRECTION 1             1 or 0: flips the print 180° if labels come out upside down
-  INVOICE_BOLD   2             invoice text weight: 0 = plain, 1 = slightly bolder, 2 = bold.
+  INVOICE_BOLD   1             invoice text weight: 0 = plain, 1 = slightly bolder (picked on paper), 2 = bold.
                  A4 invoices are shrunk ~50% onto 4x6, so their small text ends up 1 dot thick,
                  which thermal heads print faint/broken. Labels are always plain (barcode bar
                  widths must not change).
@@ -68,7 +68,7 @@ def _page_bitmap(page, bold=0):
 def to_tspl(pdf_bytes, pages=None, bold_pages=()):
     """4x6 PDF -> TSPL job bytes, one label per page (only `pages`, 0-based, if given).
     Pages in bold_pages (the invoices) get INVOICE_BOLD text weight."""
-    bold = int(os.environ.get('INVOICE_BOLD', '2'))
+    bold = int(os.environ.get('INVOICE_BOLD', '1'))
     doc = fitz.open(stream=pdf_bytes, filetype='pdf')
     w_mm = doc[0].rect.width / 72 * 25.4
     h_mm = doc[0].rect.height / 72 * 25.4
