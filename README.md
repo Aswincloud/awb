@@ -28,13 +28,13 @@ Two tools for packing Amazon / Flipkart orders, LAN + Tailscale only.
 ## Printing
 The printer is on the Raspberry Pi's USB. CUPS there shares a raw queue `helett` with the LAN
 (`cupsctl --share-printers`, remote admin stays off; `IdleExitTimeout=0` so cupsd stays up
-and listening on :631 instead of exiting when idle).
+and listening on :631 instead of exiting when idle). `PRINTER_URI` in `docker-compose.yml` points at it.
 `cupsd.conf` `<Location />` also has `Allow 100.64.0.0/10` so the tailnet can print (`@LOCAL` alone
 doesn't cover Tailscale); re-check it after any `cupsctl --share-printers` run, which rewrites that block.
 
-**Ctrl+P from a Mac:** Printers & Scanners → Add → IP: `192.168.0.44` (or the Pi's tailnet IP),
+**⌘P from a Mac:** Printers & Scanners → Add → IP: `192.168.0.44` (or the Pi's tailnet IP),
 protocol IPP, queue `printers/helett`, driver: the Helett one installed on the Mac (not AirPrint/Generic,
-since the queue is raw and passes the Mac driver's TSPL straight through).; `PRINTER_URI` in `docker-compose.yml` points at it.
+since the queue is raw and passes the Mac driver's TSPL straight through).
 
 First time the printer is connected: plug it in, load the labels, then on the Pi run
 `./pi-add-printer.sh`. Then hit Print on a small batch.
