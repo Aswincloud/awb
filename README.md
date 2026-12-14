@@ -4,7 +4,8 @@ Two tools for packing Amazon / Flipkart orders, LAN + Tailscale only.
 
 * `/` (also `/convert`) **PDF → 4×6**: upload Amazon Easy Ship or Flipkart label PDFs (A4) and get
   one 4×6 PDF for the Helett H30C Lite thermal printer: each label followed by its invoice
-  (cropped; wide invoices rotated sideways). **Print** sends it straight to the printer.
+  (cropped; wide invoices rotated sideways). **Print** sends it straight to the printer;
+  untick "Print invoices too" to print only the labels.
   Every label converted is also added to Pack Check (AWB → order + items, read from the PDF itself).
 * `/scan` **Pack Check**: live camera scanner. Point at the AWB barcode and it shows the
   product photo, qty and variant. It warns on a repeat scan or a cancelled order.
@@ -26,7 +27,8 @@ Two tools for packing Amazon / Flipkart orders, LAN + Tailscale only.
 
 ## Printing
 The printer is on the Raspberry Pi's USB. CUPS there shares a raw queue `helett` with the LAN
-(`cupsctl --share-printers`, remote admin stays off); `PRINTER_URI` in `docker-compose.yml` points at it.
+(`cupsctl --share-printers`, remote admin stays off; `IdleExitTimeout=0` so cupsd stays up
+and listening on :631 instead of exiting when idle); `PRINTER_URI` in `docker-compose.yml` points at it.
 
 First time the printer is connected: plug it in, load the labels, then on the Pi run
 `./pi-add-printer.sh`. Then hit Print on a small batch.

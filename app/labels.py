@@ -167,9 +167,11 @@ def convert(pdf_bytes):
     src = fitz.open(stream=pdf_bytes, filetype='pdf')
     out = fitz.open()
     records, stats = [], {'labels': 0, 'invoices': 0, 'other': 0, 'pages': len(src)}
+    kinds = []  # per output page: 'label' | 'invoice' | 'other'
     pending = None  # Amazon label waiting for its invoice page
 
-    def page4x6(pno, clip=None, rotate=0):
+    def page4x6(pno, clip=None, rotate=0, kind='label'):
+        kinds.append(kind)
         p = out.new_page(width=W, height=H)
         p.show_pdf_page(p.rect, src, pno, clip=clip, keep_proportion=True, rotate=rotate)
 
@@ -177,7 +179,7 @@ def convert(pdf_bytes):
         r = content_rect(src[pno], clip)
         upright = min(W / r.width, H / r.height)
         sideways = min(W / r.height, H / r.width)
-        page4x6(pno, r, rotate=90 if sideways > upright * 1.1 else 0)
+        page4x6(pno, r, rotate=90 if sideways > upright * 1.1 else 0, kind='invoice')
         stats['invoices'] += 1
 
     for pno, page in enumerate(src):
@@ -202,9 +204,10 @@ def convert(pdf_bytes):
             records.append(parse_flipkart(page, rect, cut))
             invoice4x6(pno, fitz.Rect(0, cut, page.rect.width, page.rect.height))
         else:
-            page4x6(pno)
+            page4x6(pno, kind='other')
             stats['other'] += 1
     for r in records:
         for it in r['items']:
             it['variant'] = ps5_variant(it['sku'])
+    stats['kinds'] = kinds
     return out.tobytes(garbage=3, deflate=True), records, stats

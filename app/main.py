@@ -68,7 +68,8 @@ def data():
 @app.post('/api/convert')
 async def api_convert(files: list[UploadFile] = File(...)):
     import fitz
-    merged, allrec, stats = fitz.open(), [], {'labels': 0, 'invoices': 0, 'other': 0, 'pages': 0, 'files': 0}
+    merged, allrec, kinds = fitz.open(), [], []
+    stats = {'labels': 0, 'invoices': 0, 'other': 0, 'pages': 0, 'files': 0}
     for f in files:
         b = await f.read()
         if not b.startswith(b'%PDF'):
@@ -79,6 +80,7 @@ async def api_convert(files: list[UploadFile] = File(...)):
             raise HTTPException(400, f'{f.filename}: could not read ({e})')
         merged.insert_pdf(fitz.open(stream=pdf, filetype='pdf'))
         allrec += recs
+        kinds += st['kinds']
         stats['files'] += 1
         for k in ('labels', 'invoices', 'other', 'pages'):
             stats[k] += st[k]
@@ -91,11 +93,12 @@ async def api_convert(files: list[UploadFile] = File(...)):
                 store[r['awb']] = r
         store = {k: v for k, v in store.items() if now - v.get('added', now) < KEEP_DAYS * 86400}
         STORE.write_text(json.dumps(store, ensure_ascii=False))
-    for p in OUT.glob('*.pdf'):
+    for p in [*OUT.glob('*.pdf'), *OUT.glob('*.json')]:
         if now - p.stat().st_mtime > 7 * 86400:
             p.unlink()
     name = time.strftime('labels-4x6-%Y%m%d-%H%M%S.pdf', time.localtime(now))
     (OUT / name).write_bytes(merged.tobytes(garbage=3, deflate=True))
+    (OUT / name).with_suffix('.json').write_text(json.dumps({'kinds': kinds}))
     missing = sorted({it['sku'] for r in allrec for it in r['items'] if not image_for(it['sku'])})
     return {'pdf': 'out/' + name, 'stats': stats, 'missing_images': missing,
             'no_awb': stats['labels'] - sum(1 for r in allrec if r['awb']),
@@ -104,13 +107,20 @@ async def api_convert(files: list[UploadFile] = File(...)):
 
 
 @app.post('/api/print')
-def api_print(pdf: str = Form(...)):
-    """Send a converted 4x6 PDF (out/labels-*.pdf) to the thermal printer on the Pi."""
+def api_print(pdf: str = Form(...), invoices: bool = Form(True)):
+    """Send a converted 4x6 PDF (out/labels-*.pdf) to the thermal printer on the Pi.
+    invoices=false prints only the labels (and any unrecognised pages), skipping invoices."""
     import printer
     p = OUT / Path(pdf).name
     if not p.exists():
         raise HTTPException(404, 'PDF not found (older than 7 days?)')
-    data, pages = printer.to_tspl(p.read_bytes())
+    pages = None
+    if not invoices:
+        kinds = load(p.with_suffix('.json'), {}).get('kinds')
+        if kinds is None:
+            raise HTTPException(409, 'This PDF was made before label-only printing existed; convert it again')
+        pages = [i for i, k in enumerate(kinds) if k != 'invoice']
+    data, pages = printer.to_tspl(p.read_bytes(), pages)
     try:
         job = printer.send(data, job_name=p.name)
     except Exception as e:

@@ -31,8 +31,8 @@ def _page_bitmap(page):
     return wb, im.height, canvas.tobytes()  # PIL '1': black = 0 bit, matches TSPL
 
 
-def to_tspl(pdf_bytes):
-    """4x6 PDF -> TSPL job bytes, one label per page."""
+def to_tspl(pdf_bytes, pages=None):
+    """4x6 PDF -> TSPL job bytes, one label per page (only `pages`, 0-based, if given)."""
     doc = fitz.open(stream=pdf_bytes, filetype='pdf')
     w_mm = doc[0].rect.width / 72 * 25.4
     h_mm = doc[0].rect.height / 72 * 25.4
@@ -43,10 +43,12 @@ def to_tspl(pdf_bytes):
             f'DENSITY {os.environ.get("TSPL_DENSITY", "8")}\r\n'
             f'SPEED {os.environ.get("TSPL_SPEED", "4")}\r\n').encode()
     out = [head]
-    for page in doc:
+    for i, page in enumerate(doc):
+        if pages is not None and i not in pages:
+            continue
         wb, h, bits = _page_bitmap(page)
         out += [b'CLS\r\n', f'BITMAP 0,0,{wb},{h},0,'.encode(), bits, b'\r\nPRINT 1,1\r\n']
-    return b''.join(out), len(doc)
+    return b''.join(out), (len(doc) if pages is None else len(pages))
 
 
 def _attr(tag, name, value):

@@ -34,7 +34,8 @@ go.onclick=async()=>{go.disabled=true;go.textContent='Converting…';out.innerHT
  const fd=new FormData();files.forEach(x=>fd.append('files',x));
  try{const r=await fetch('api/convert',{method:'POST',body:fd});const j=await r.json();
   if(!r.ok)throw new Error(j.detail||r.status);
-  const s=j.stats;let h=`<button class="pr" id="pr">🖨️ Print on thermal printer (${s.labels} label${s.labels==1?'':'s'} + ${s.invoices} invoice${s.invoices==1?'':'s'})</button><p id="prs" class="m"></p>`;
+  const s=j.stats,pl=(n,w)=>`${n} ${w}${n==1?'':'s'}`;
+  let h=`<label class="c"><input type="checkbox" id="inv" checked> Print invoices too (each after its label)</label><button class="pr" id="pr"></button><p id="prs" class="m"></p>`;
   h+=`<a class="open" href="${j.pdf}" target="_blank">📄 Open the 4×6 PDF</a>`;
   h+=`<p class="m">Each label is followed by its invoice. If printing from the PDF instead: 100% / actual size, 4×6 in (100×150 mm).</p>`;
   if(s.other)h+=`<p class="warn">${s.other} page(s) were not recognised as a label and were fitted whole onto 4×6. Check them.</p>`;
@@ -42,9 +43,11 @@ go.onclick=async()=>{go.disabled=true;go.textContent='Converting…';out.innerHT
   if(j.missing_images.length)h+=`<p class="warn">No product photo yet for: ${j.missing_images.map(esc).join(', ')}. Scan one in Pack Check and tap “Add product photo”.</p>`;
   h+='<ol>'+j.records.map(r=>`<li>${esc(r.channel)} · AWB ${esc(r.awb||'?')} · ${esc(r.order||'?')}<br><span class="m">${r.items.map(esc).join(' · ')}</span></li>`).join('')+'</ol>';
   out.innerHTML=h;
-  const pr=document.getElementById('pr'),prs=document.getElementById('prs');
+  const pr=document.getElementById('pr'),prs=document.getElementById('prs'),inv=document.getElementById('inv');
+  const lab=()=>pr.textContent=inv.checked?`🖨️ Print ${pl(s.labels,'label')} + ${pl(s.invoices,'invoice')}`:`🖨️ Print ${pl(s.labels,'label')} only`;
+  inv.onchange=lab;lab();
   pr.onclick=async()=>{pr.disabled=true;prs.className='m';prs.textContent='Sending to printer…';
-   const fd=new FormData();fd.append('pdf',j.pdf);
+   const fd=new FormData();fd.append('pdf',j.pdf);fd.append('invoices',inv.checked);
    try{const r=await fetch('api/print',{method:'POST',body:fd});const k=await r.json();if(!r.ok)throw new Error(k.detail||r.status);
     prs.textContent=`Sent ${k.pages} page(s) to the printer (job ${k.job}). Tap again to reprint.`}
    catch(e){prs.className='err';prs.textContent='Print failed: '+e.message}
