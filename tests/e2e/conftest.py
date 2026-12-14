@@ -1,6 +1,6 @@
 """E2E: the real app under uvicorn on 127.0.0.1 with a temp DATA dir, driven by Playwright.
 
-Every request that is not to the local server is aborted (and fails the test), and any
+Every request that is not to the test server's origin is aborted (and fails the test), and any
 JS dialog (alert/confirm) fails the test too, so injected script cannot go unnoticed.
 """
 import os
@@ -60,12 +60,15 @@ def clean_data(server):
 
 
 @pytest.fixture(autouse=True)
-def guard(page):
-    """Block every non-local request and fail on any JS dialog."""
+def guard(page, server):
+    """Allow only the test server's own origin (not other local ports such as CUPS),
+    and fail on any JS dialog."""
     blocked, dialogs = [], []
+    origin = urlparse(server.url)
 
     def route(r):
-        if urlparse(r.request.url).hostname in ('127.0.0.1', 'localhost'):
+        u = urlparse(r.request.url)
+        if (u.scheme, u.netloc) == (origin.scheme, origin.netloc):
             r.continue_()
         else:
             blocked.append(r.request.url)

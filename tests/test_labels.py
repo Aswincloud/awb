@@ -90,6 +90,28 @@ def test_amazon_order_and_items(mixed):
     assert [it['variant'] for it in amz['items']] == ['Slim disk Hex stand · BLACK', 'Disc stand · WHITE']
 
 
+def test_amazon_title_starting_with_a_number():
+    items = [('Hexagon Stand for PS5', 'B0ABCDEFGH', 'PS5-HEX-BLACK', 2),
+             ('2 Pack Stand for PS5', 'B0ZYXWVUTS', 'PS5-STAND-WHITE', 1),
+             ('3 in 1 Stand', 'B0QQQQQQQQ', 'PS5-PRO-STAND-RED', 2),
+             ('2-in-1 stand with 2 clips', 'B0RRRRRRRR', 'PS5-SLIM-STAND-GOLD', 1)]
+    _, recs, _ = labels.convert(synth.amazon_pdf([(synth.AMZ_AWB, synth.AMZ_ORDER, items)]))
+    assert [(it['title'], it['qty']) for it in recs[0]['items']] == [(d, q) for d, _, _, q in items]
+
+
+def test_flipkart_title_keeps_its_own_trailing_number():
+    # the title ends in a separate "2024" cell and the Qty cell sits a little lower,
+    # on its own line: only a number in the Qty column may be dropped from the title
+    doc = fitz.open()
+    page = synth.add_flipkart_page(doc, synth.FK_AWB, synth.FK_ORDER, [])
+    synth.put(page, 40, 158, '1 PS5-STAND-RED | Stand Model')
+    synth.put(page, 200, 158, '2024')
+    synth.put(page, 292, 168, '2')
+    _, recs, _ = labels.convert(doc.tobytes())
+    [it] = recs[0]['items']
+    assert it['qty'] == 2 and it['title'].split() == ['Stand', 'Model', '2024']
+
+
 def test_amazon_invoice_without_label_is_still_converted():
     doc = fitz.open()
     synth.add_amazon_invoice(doc, synth.AMZ_ORDER, synth.AMZ_ITEMS)

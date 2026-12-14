@@ -6,16 +6,18 @@ Keeps the page sizes and the positions of every text span, image and drawing, an
 barcode symbology and placement, but nothing personal:
 
 * Every text span is redacted (PyMuPDF redaction) and re-inserted at the same origin and
-  size. Each word is kept only if it is generic invoice vocabulary (KEEP) or a PS5
-  variant keyword the parser needs; every other word is replaced by random characters of
-  the same class and length (digits stay digits, upper stays upper), with prefixes the
+  size. Only a known field heading at the start of a span (HEADINGS: "Order Number:",
+  "Qty", ...) and PS5 variant keywords the parser needs are kept; every other word,
+  Latin or not, is replaced by random ASCII characters of the same class and length
+  (digits stay digits, upper stays upper), with prefixes the
   parser keys on kept (ASIN `B0`, Flipkart order `OD`). The same word always maps to the
   same fake word, so e.g. an order id matches between label and invoice. Numbers of one
   or two digits (qty, serial no., tax rate) are kept; dates are scrambled whole.
 * Every image is replaced by a generated one of the same pixel size: barcodes / QR /
   DataMatrix are regenerated at the same spot with fake contents (Code128 carries the
   fake AWB), everything else (logos, signatures) becomes a grey placeholder. The Amazon
-  label raster also gets a fake address.
+  label raster also gets a fake address. PDFs with inline images or curved vector
+  paths (outlined text, signatures) are refused rather than half-anonymised.
 * Metadata, XMP, annotations, links and embedded files are removed and the file is
   rewritten from scratch (garbage=4, clean) so no incremental history survives.
 
@@ -34,17 +36,23 @@ from PIL import Image, ImageDraw, ImageFont
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'app'))
 import labels  # noqa: E402
 
-# Generic words kept as-is: invoice / label vocabulary the parser and layout rely on.
-KEEP = set('''
-Tax Invoice Bill of Supply Cash Memo Original for Recipient Order Number Date Invoice
-Details Sold By Billing Address Shipping Ship To Place State UT Code Sl No Description
-Unit Price Qty QTY Net Amount Rate Type Total TOTAL Words Signatory Authorized For
-IGST CGST SGST INR Charges and the in only Whether is payable under reverse charge
-AWB COD PREPAID SKU ID Product Title Gross Discount Taxable Value Grand Handling
-Fee Courier Name Not Return HSN Item Ordered Through Std Deliver Pay of on
-'''.split())
+# Field headings kept verbatim, but only as the *start of a span* (fail closed: a span
+# like "Bill Price" in an address is not a heading and gets scrambled). Everything after
+# the heading in the same span is scrambled.
+HEADINGS = sorted('''
+Tax Invoice/Bill of Supply/Cash Memo|Tax Invoice|Order Number:|Order Date:|Order Id:|Order ID:
+Invoice Number :|Invoice Number:|Invoice Details :|Invoice Date :|Invoice Date:|Invoice No:
+Invoice Value:|Sold By :|Sold By:|Sold By|Billing Address :|Billing Address|Shipping Address :
+Shipping Address|State/UT Code:|Amount in Words:|Authorized Signatory|Ordered Through
+SKU ID | Description|Sl. No Description|Sl.|No|Description|Unit Price|Unit|Price|Qty|QTY|Net
+Net Amount Tax Rate Tax Type Tax Amount Total Amount|Amount|Rate|Type|Tax|Total|TOTAL QTY:
+TOTAL:|Product|Gross|Discount|Taxable|Value|Handling Fee|IGST|CGST|SGST|HSN:|HSN: |AWB No.
+COD|PREPAID
+'''.strip().replace('\n', '|').split('|'), key=len, reverse=True)
+KEEP = {w for h in HEADINGS for w in re.findall(r'[A-Za-z]+', h)}  # only for the raw-bytes scan
 VARIANT = {'PS5', 'SLIM', 'HEX', 'DISC', 'STAND', 'PRO', 'DIGITAL', 'DPURPLE', *labels.COL}
-WORD = re.compile(r'[A-Za-z0-9]+')
+# any run of non-space, non-ASCII-punctuation characters: Latin or not (incl. combining marks)
+WORD = re.compile(r'[^\s!-/:-@\[-`{-~₹·×]+')
 DATE = re.compile(r'\b\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b')
 
 
@@ -55,15 +63,16 @@ class Faker:
         self.avoid = avoid  # never emit a word that exists in the source
 
     def _scramble(self, s):
-        while True:
+        for _ in range(10000):
             out = ''.join(self.rng.choice('0123456789') if c.isdigit()
                           else self.rng.choice('ABCDEFGHIJKLMNOPQRSTUVWXYZ') if c.isupper()
                           else self.rng.choice('abcdefghijklmnopqrstuvwxyz') for c in s)
             if out not in self.avoid and (len(s) < 2 or out != s):
                 return out
+        sys.exit('no fresh fake word left for a source word of this shape: refusing to build a fixture')
 
     def word(self, w):
-        if w in KEEP or w in VARIANT:
+        if w in VARIANT:
             return w
         if w.isdigit() and len(w) <= 2:
             return w  # qty, serial numbers, tax rates
@@ -76,15 +85,26 @@ class Faker:
     def text(self, s):
         # dates are made of short numbers that word() would keep: scramble them whole
         s = DATE.sub(lambda m: self.memo.setdefault(m.group(0), self._date(m.group(0))), s)
-        return WORD.sub(lambda m: self.word(m.group(0)), s)
+        lead, head, rest = split_heading(s)
+        return lead + head + WORD.sub(lambda m: self.word(m.group(0)), rest)
 
     def _date(self, d):
         return re.sub(r'\d+', lambda m: self.rng.choice(['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'])
                       if len(m.group(0)) <= 2 else self._scramble(m.group(0)), d)
 
 
+def split_heading(s):
+    """(leading space, heading kept verbatim or '', rest of the span)."""
+    body = s.lstrip()
+    lead = s[:len(s) - len(body)]
+    for h in HEADINGS:
+        if body.startswith(h) and (len(body) == len(h) or not body[len(h)].isalnum() or h.endswith(' ')):
+            return lead, h, body[len(h):]
+    return lead, '', body
+
+
 def source_secrets(doc):
-    """Every non-KEEP word and digit run in the source text and barcodes (never printed)."""
+    """Every word and digit run in the source text and barcodes (never printed)."""
     words, payloads, phones = set(), set(), set()
     for page in doc:
         t = page.get_text()
@@ -97,7 +117,7 @@ def source_secrets(doc):
         for b in page_barcodes(page) + [b for x in page.get_images(full=True) for b in img_barcodes(doc, x[0])]:
             payloads.add(b.text)
             words.update(WORD.findall(b.text))
-    sensitive = {w for w in words if w not in KEEP and w not in VARIANT and not (w.isdigit() and len(w) <= 2)}
+    sensitive = {w for w in words if w not in VARIANT and not (w.isdigit() and len(w) <= 2)}
     return words, sensitive, payloads | phones
 
 
@@ -168,6 +188,11 @@ def anonymise(src_bytes, seed):
     cjk = fitz.Font('cjk')
     done = set()
     for page in doc:
+        # fail closed on content this script cannot anonymise
+        if any(i['xref'] == 0 for i in page.get_image_info(xrefs=True)):
+            sys.exit('inline images are not supported: refusing to build a fixture')
+        if any(it[0] in ('c', 'qu') for d in page.get_drawings() for it in d['items']):
+            sys.exit('curved vector paths (possibly outlined text or a signature): refusing to build a fixture')
         amazon_label = labels.classify(page) == 'amz_label'
         # 1. images (xrefs can be shared between pages)
         for x in page.get_images(full=True):
@@ -229,13 +254,16 @@ def verify(src_bytes, out_bytes, sensitive, payloads):
     """Return a list of failed check names (never the offending values)."""
     fails = []
     doc = fitz.open(stream=out_bytes, filetype='pdf')
-    texts, codes = [], []
+    texts, codes, body = [], [], []
     for page in doc:
         texts.append(page.get_text())
+        body += [split_heading(s['text'])[2] for b in page.get_text('dict')['blocks']
+                 for ln in b.get('lines', []) for s in ln['spans']]
         codes += [b.text for b in page_barcodes(page)]
         for x in page.get_images(full=True):
             codes += [b.text for b in img_barcodes(doc, x[0])]
-    words = set(WORD.findall(' '.join(texts + codes)))
+    # every word outside a heading must be new (headings are matched per span, as when built)
+    words = set(WORD.findall(' '.join(body + codes)))
     if words & sensitive:
         fails.append(f'{len(words & sensitive)} source word(s) still present')
     blob = ' '.join(texts + codes)
@@ -244,9 +272,11 @@ def verify(src_bytes, out_bytes, sensitive, payloads):
         fails.append('a source digit run is still present')
     if set(codes) & payloads:
         fails.append('a source barcode payload is still present')
-    digits = re.sub(r'\D', '', blob)
-    if any(p in digits for p in payloads if p.isdigit() and len(p) >= 10):
-        fails.append('a source phone-like number is still present')
+    runs = {re.sub(r'\D', '', m) for m in re.findall(r'\d[\d \-/]*\d|\d', blob)}
+    if any(p in r for p in payloads if p.isdigit() and len(p) >= 6 for r in runs):
+        fails.append('a source phone / pincode-like number is still present')
+    if re.search(r'[^\x00-\x7f₹·×]', ''.join(texts)):
+        fails.append('non-ASCII text left')
     # raw scan of every stream except embedded font programs (whose built-in licence text
     # contains ordinary English words)
     fontfiles = {int(m) for x in range(1, doc.xref_length())
@@ -261,7 +291,7 @@ def verify(src_bytes, out_bytes, sensitive, payloads):
             pass
     # hex strings in content streams are glyph ids, not text (the text checks above cover them)
     raw = re.sub(r'<[0-9A-Fa-f\s]*>', '', '\n'.join(raw))
-    if any(w in raw for w in sensitive if len(w) >= 6):
+    if any(w in raw for w in sensitive if len(w) >= 6 and w not in KEEP):
         fails.append('a source word is present in the raw PDF bytes / streams')
     if any(v for v in doc.metadata.values() if v and v != 'PDF 1.7' and not v.startswith('PDF ')):
         fails.append('metadata not empty')

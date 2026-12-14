@@ -63,6 +63,8 @@ jobs:
       - name: Smoke test
         run: |
           docker run -d --name awb-ci -p 127.0.0.1:8000:8000 awb:ci
-          for i in $(seq 30); do curl -fsS http://127.0.0.1:8000/data.json && break; sleep 1; done
+          ok=
+          for i in $(seq 30); do curl -fsS http://127.0.0.1:8000/data.json && { ok=1; break; }; sleep 1; done
+          [ -n "$ok" ] || { docker logs awb-ci; exit 1; }
           curl -fsS http://127.0.0.1:8000/scan | grep -q 'Pack Check'
           docker rm -f awb-ci

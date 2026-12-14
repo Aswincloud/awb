@@ -80,6 +80,15 @@ def _qty_near(words, y, header_words=('Qty', 'QTY')):
     return int(w[4]) if abs((w[1] + w[3]) / 2 - y) < 45 else 1
 
 
+def _in_qty_column(words, text, y, header_words=('Qty', 'QTY')):
+    """True if a word `text` sits under the Qty column header, on the row at y."""
+    hdr = [w for w in words if w[4] in header_words]
+    if not hdr:
+        return False
+    hx0, hx1 = hdr[0][0] - 12, hdr[0][2] + 12
+    return any(w[4] == text and w[0] >= hx0 and w[2] <= hx1 and abs((w[1] + w[3]) / 2 - y) < 6 for w in words)
+
+
 def parse_amz_invoice(page):
     t = page.get_text()
     m = re.search(r'Order Number:\s*([\d-]{15,})', t)
@@ -96,7 +105,8 @@ def parse_amz_invoice(page):
         # after the first row it starts at this row's serial number "<n> <text>"
         pre = flat[prev:m.start()]
         prev = m.end()
-        sl = re.search(rf'(?<!\S){n}\s+(?=[^\d\s₹])', pre) if n > 1 else None
+        # (the first "<n> " not followed by a price: the previous row's qty is followed by one)
+        sl = re.search(rf'(?<!\S){n}\s+(?!₹|[\d,]*\.\d)', pre) if n > 1 else None
         if sl:
             pre = pre[sl.start():]
         desc = re.split(r'Amount Amount|Tax Type|\bINR\b|₹[\d,.]+ ₹[\d,.]+ \d+% \w+ ₹[\d,.]+ ₹[\d,.]+', pre)[-1]
@@ -146,8 +156,13 @@ def parse_flipkart(page, label_rect, cut):
         sku = m.group(1)
         sw = [w for w in words if w[4] == sku or w[4].startswith(sku)]
         y = (sw[0][1] + sw[0][3]) / 2 if sw else 0
-        # sorted text puts the Qty cell on the same line: drop it from the title
-        title = re.sub(r'\s{2,}\d+\s*$', '', m.group(2)).strip()
+        # sorted text puts the Qty cell on the same line: drop it from the title, but only
+        # when that number really sits in the Qty column on this row
+        title = m.group(2)
+        q = re.search(r'\s{2,}(\d+)\s*$', title)
+        if q and _in_qty_column(words, q.group(1), y):
+            title = title[:q.start()]
+        title = title.strip()
         items.append({'sku': sku, 'qty': _qty_near(words, y), 'title': title[:120]})
     return {'awb': awb.group(1) if awb else '', 'order': order.group(1) if order else '',
             'channel': 'Flipkart', 'cod': cod, 'items': items}
