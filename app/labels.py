@@ -87,12 +87,18 @@ def parse_amz_invoice(page):
     words = page.get_text('words')
     items = []
     flat = re.sub(r'\s+', ' ', t)
-    for m in re.finditer(r'\|\s*(B0[A-Z0-9]{8})\s*\(\s*([A-Za-z0-9_.\-]+)\s*\)', flat):
+    prev = 0
+    for n, m in enumerate(re.finditer(r'\|\s*(B0[A-Z0-9]{8})\s*\(\s*([A-Za-z0-9_.\-]+)\s*\)', flat), 1):
         asin, sku = m.group(1), m.group(2)
         aw = [w for w in words if w[4] == asin]
         y = (aw[0][1] + aw[0][3]) / 2 if aw else 0
-        # description = flattened text between the previous row marker and the ASIN
-        pre = flat[:m.start()]
+        # description = flattened text between the previous row marker and the ASIN;
+        # after the first row it starts at this row's serial number "<n> <text>"
+        pre = flat[prev:m.start()]
+        prev = m.end()
+        sl = re.search(rf'(?<!\S){n}\s+(?=[^\d\s₹])', pre) if n > 1 else None
+        if sl:
+            pre = pre[sl.start():]
         desc = re.split(r'Amount Amount|Tax Type|\bINR\b|₹[\d,.]+ ₹[\d,.]+ \d+% \w+ ₹[\d,.]+ ₹[\d,.]+', pre)[-1]
         desc = re.sub(r'^\s*(Sl\.|No|Description|Qty|Unit|Price|Net|Tax|Rate|Type|Total|Amount|\s)+', '', desc)
         desc = re.sub(r'^\s*\d+\s+', '', desc).strip()
@@ -140,7 +146,9 @@ def parse_flipkart(page, label_rect, cut):
         sku = m.group(1)
         sw = [w for w in words if w[4] == sku or w[4].startswith(sku)]
         y = (sw[0][1] + sw[0][3]) / 2 if sw else 0
-        items.append({'sku': sku, 'qty': _qty_near(words, y), 'title': m.group(2).strip()[:120]})
+        # sorted text puts the Qty cell on the same line: drop it from the title
+        title = re.sub(r'\s{2,}\d+\s*$', '', m.group(2)).strip()
+        items.append({'sku': sku, 'qty': _qty_near(words, y), 'title': title[:120]})
     return {'awb': awb.group(1) if awb else '', 'order': order.group(1) if order else '',
             'channel': 'Flipkart', 'cod': cod, 'items': items}
 

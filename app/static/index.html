@@ -27,6 +27,7 @@ label.btn{display:inline-block;padding:10px 14px;background:#333;border-radius:8
 <script>
 const st=document.getElementById('st'),res=document.getElementById('res'),v=document.getElementById('v');
 let lastCode='',data={},last='',lastT=0,packed=JSON.parse(localStorage.packed||'{}');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function load(){try{data=await (await fetch('data.json?'+Date.now())).json()}catch(e){st.textContent='Could not load data.json'}}
 function beep(ok){try{const a=new AudioContext(),o=a.createOscillator();o.frequency.value=ok?880:220;o.connect(a.destination);o.start();setTimeout(()=>{o.stop();a.close()},ok?150:500)}catch(e){}
  if(navigator.vibrate)navigator.vibrate(ok?80:[200,100,200])}
@@ -37,11 +38,11 @@ function find(code){code=String(code).trim().replace(/\s/g,'');
 async function show(code){lastCode=code;
  const now=Date.now();if(code===last&&now-lastT<4000)return;last=code;lastT=now;
  await load();const r=find(code);
- if(!r){beep(false);res.innerHTML=`<div id="banner" class="bad">NOT FOUND</div><div class="m">${code}</div><div class="m">Not in the label list yet. Upload the label PDF on the 4×6 page first.</div>`;return}
+ if(!r){beep(false);res.innerHTML=`<div id="banner" class="bad">NOT FOUND</div><div class="m">${esc(code)}</div><div class="m">Not in the label list yet. Upload the label PDF on the 4×6 page first.</div>`;return}
  beep(true);const k=r.awb||code;const dup=packed[k];packed[k]=now;localStorage.packed=JSON.stringify(packed);
- let h=r.cancelled?`<div id="banner" class="bad">❌ ORDER CANCELLED — DON'T SHIP</div>`:`<div id="banner" class="${dup?'done':'ok'}">${dup?'ALREADY SCANNED '+new Date(dup).toLocaleTimeString():'✓ '+(r.channel||'')+' order'}</div>`;
- for(const it of r.items){const im=(it.images||[it.image]).filter(Boolean);h+=`<div>${im.length?im.map(s=>`<img src="${s}">`).join(''):`<label class="add">📷 Add product photo<input type="file" accept="image/*" capture="environment" hidden onchange="addImg(this,'${it.sku}')"></label>`}</div><div class="q">× ${it.qty}</div><div class="t">${it.variant||''}</div><div class="m">${it.title||''}<br>${it.sku||''}</div>`}
- h+=`<div class="m">Order ${r.order||''} · AWB ${k}${r.shipby?' · ship by '+r.shipby:''}${r.cod?' · <b>COD</b>':''}</div>`;
+ let h=r.cancelled?`<div id="banner" class="bad">❌ ORDER CANCELLED — DON'T SHIP</div>`:`<div id="banner" class="${dup?'done':'ok'}">${dup?'ALREADY SCANNED '+new Date(dup).toLocaleTimeString():'✓ '+esc(r.channel||'')+' order'}</div>`;
+ for(const it of r.items){const im=(it.images||[it.image]).filter(Boolean);h+=`<div>${im.length?im.map(s=>`<img src="${esc(s)}">`).join(''):`<label class="add">📷 Add product photo<input type="file" accept="image/*" capture="environment" hidden data-sku="${esc(it.sku)}" onchange="addImg(this,this.dataset.sku)"></label>`}</div><div class="q">× ${esc(it.qty)}</div><div class="t">${esc(it.variant)}</div><div class="m">${esc(it.title)}<br>${esc(it.sku)}</div>`}
+ h+=`<div class="m">Order ${esc(r.order)} · AWB ${esc(k)}${r.shipby?' · ship by '+esc(r.shipby):''}${r.cod?' · <b>COD</b>':''}</div>`;
  res.innerHTML=h}
 document.getElementById('f').onsubmit=e=>{e.preventDefault();last='';show(document.getElementById('awb').value)};
 const hints=new Map();const reader=new ZXing.BrowserMultiFormatReader();
