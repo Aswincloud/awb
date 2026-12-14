@@ -106,14 +106,26 @@ async def api_convert(files: list[UploadFile] = File(...)):
                          'items': [f"{it['qty']}× {it['variant'] or it['sku']}" for it in r['items']]} for r in allrec]}
 
 
+OUT_NAME = re.compile(r'labels-4x6-\d{8}-\d{6}\.pdf')
+
+
+def out_file(name):
+    """A generated PDF in OUT by its name (path parts ignored), else 404."""
+    name = Path(name).name
+    if not OUT_NAME.fullmatch(name):
+        raise HTTPException(404, 'PDF not found')
+    p = (OUT / name).resolve()
+    if p.parent != OUT.resolve() or not p.exists():
+        raise HTTPException(404, 'PDF not found (older than 7 days?)')
+    return p
+
+
 @app.post('/api/print')
 def api_print(pdf: str = Form(...), invoices: bool = Form(True)):
     """Send a converted 4x6 PDF (out/labels-*.pdf) to the thermal printer on the Pi.
     invoices=false prints only the labels (and any unrecognised pages), skipping invoices."""
     import printer
-    p = OUT / Path(pdf).name
-    if not p.exists():
-        raise HTTPException(404, 'PDF not found (older than 7 days?)')
+    p = out_file(pdf)
     pages = None
     kinds = load(p.with_suffix('.json'), {}).get('kinds')
     if not invoices:

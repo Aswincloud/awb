@@ -39,7 +39,7 @@ def bitmaps(data):
 
 @pytest.fixture(autouse=True)
 def no_tspl_env(monkeypatch):
-    for k in ('TSPL_GAP', 'TSPL_DENSITY', 'TSPL_SPEED', 'TSPL_DIRECTION'):
+    for k in ('TSPL_GAP', 'TSPL_DENSITY', 'TSPL_SPEED', 'TSPL_DIRECTION', 'INVOICE_BOLD'):
         monkeypatch.delenv(k, raising=False)
 
 
@@ -158,3 +158,49 @@ def test_send_unreachable():
     s.close()  # nothing listens here now
     with pytest.raises(RuntimeError, match='cannot reach the print server on the Pi'):
         printer.send(b'x', uri=f'ipp://127.0.0.1:{port}/printers/helett')
+
+
+def text_and_qr_page():
+    """4x6 page with small text and a QR-like checkerboard image."""
+    from PIL import Image
+    import io
+    doc = fitz.open()
+    p = doc.new_page(width=288, height=432)
+    for k in range(10):
+        p.insert_text((10, 20 + k * 12), 'Gingerbread House 0123456789 HSN:39264049', fontsize=6)
+    im = Image.new('1', (40, 40), 1)
+    for x in range(40):
+        for y in range(40):
+            if (x // 2 + y // 2) % 2:
+                im.putpixel((x, y), 0)
+    b = io.BytesIO()
+    im.save(b, 'PNG')
+    p.insert_image(fitz.Rect(10, 200, 50, 240), stream=b.getvalue())
+    return doc
+
+
+def black(im, box):
+    return im.crop(box).histogram()[0]
+
+
+@pytest.mark.parametrize('level', [1, 2])
+def test_bold_thickens_text_but_not_images(level):
+    page = text_and_qr_page()[0]
+    plain, bold = printer.render(page, 0), printer.render(page, level)
+    k = 203 / 72
+    text, img = (0, 0, 812, int(150 * k)), (int(10 * k), int(200 * k), int(50 * k), int(240 * k))
+    assert black(bold, text) > black(plain, text) * 1.15
+    assert list(bold.crop(img).getdata()) == list(plain.crop(img).getdata())
+
+
+def test_bold_only_on_requested_pages(monkeypatch):
+    doc = text_and_qr_page()
+    doc.insert_pdf(text_and_qr_page())
+    data, _ = printer.to_tspl(doc.tobytes(), bold_pages={1})
+    (_, _, a), (_, _, b) = bitmaps(data)
+    zeros = lambda bits: sum(8 - bin(x).count('1') for x in bits)
+    assert zeros(b) > zeros(a)
+    monkeypatch.setenv('INVOICE_BOLD', '0')
+    data, _ = printer.to_tspl(doc.tobytes(), bold_pages={1})
+    (_, _, a), (_, _, b) = bitmaps(data)
+    assert a == b
