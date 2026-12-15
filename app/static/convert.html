@@ -15,6 +15,9 @@ ol.sel{list-style:none;padding:0}ol.sel li{display:flex;gap:10px;align-items:fle
 ol.sel input{width:22px;height:22px;flex:none;margin-top:1px}
 .all{font-size:14px;color:#6cf;background:none;border:0;width:auto;padding:4px 0;margin:8px 0 0}
 .pr{background:#0a3;width:100%;border:0;font-family:inherit}
+.what{display:flex;gap:6px;margin-top:12px}.what label{flex:1;display:flex;align-items:center;justify-content:center;text-align:center;padding:9px 4px;border:1px solid #444;border-radius:8px;font-size:14px;cursor:pointer;color:#bbb}
+.what input{position:absolute;opacity:0;pointer-events:none}.what label:has(input:checked){border-color:#0a3;background:#0a3;color:#fff;font-weight:600}
+.what label:has(input:focus-visible){outline:2px solid #6cf}
 label.c{display:block;margin-top:12px;font-size:15px}
 </style></head><body>
 <div id="nav"><a href="scan">📦 Pack Check</a> <b>🖨️ PDF → 4×6 labels</b></div>
@@ -38,7 +41,7 @@ go.onclick=async()=>{go.disabled=true;go.textContent='Converting…';out.innerHT
  try{const r=await fetch('api/convert',{method:'POST',body:fd});const j=await r.json();
   if(!r.ok)throw new Error(j.detail||r.status);
   const s=j.stats,pl=(n,w)=>`${n} ${w}${n==1?'':'s'}`;
-  let h=`<label class="c"><input type="checkbox" id="inv" checked> Print invoices too (each after its label)</label><button class="pr" id="pr"></button><p id="prs" class="m"></p>`;
+  let h=`<div class="what" role="radiogroup" aria-label="What to print"><label><input type="radio" name="what" id="w-both" value="both" checked>Label + invoice</label><label><input type="radio" name="what" id="w-labels" value="labels">Label only</label><label><input type="radio" name="what" id="w-invoices" value="invoices">Invoice only</label></div><button class="pr" id="pr"></button><p id="prs" class="m"></p>`;
   h+=`<a class="open" href="${j.pdf}" target="_blank">📄 Open the 4×6 PDF</a>`;
   h+=`<p class="m">Each label is followed by its invoice. If printing from the PDF instead: 100% / actual size, 4×6 in (100×150 mm).</p>`;
   if(s.other)h+=`<p class="warn">${s.other} page(s) were not recognised as a label and were fitted whole onto 4×6. Check them.</p>`;
@@ -47,21 +50,25 @@ go.onclick=async()=>{go.disabled=true;go.textContent='Converting…';out.innerHT
   if(j.records.length>1)h+=`<button class="all" id="all">Untick all</button>`;
   h+='<ol class="sel">'+j.records.map((r,i)=>`<li><input type="checkbox" class="pick" value="${i}" checked aria-label="Print ${esc(r.awb||'label '+(i+1))}"><label>${i+1}. ${esc(r.channel)} · AWB ${esc(r.awb||'?')} · ${esc(r.order||'?')}<br><span class="m">${r.items.map(esc).join(' · ')}</span></label></li>`).join('')+'</ol>';
   out.innerHTML=h;
-  const pr=document.getElementById('pr'),prs=document.getElementById('prs'),inv=document.getElementById('inv');
+  const pr=document.getElementById('pr'),prs=document.getElementById('prs'),whats=[...document.querySelectorAll('input[name=what]')];
+  const what=()=>whats.find(w=>w.checked).value;
   const picks=[...document.querySelectorAll('.pick')],all=document.getElementById('all');
   const chosen=()=>picks.filter(c=>c.checked).map(c=>+c.value);let busy=false;
   const lab=()=>{const c=chosen(),every=c.length==picks.length;
    const nl=every?s.labels:c.length,ni=every?s.invoices:c.reduce((a,i)=>a+j.records[i].invoices,0);
-   pr.disabled=busy||(every?!(s.labels||s.other||(inv.checked&&s.invoices)):!nl);
+   const w=what(),lp=w!='invoices',ip=w!='labels';
+   const n=(lp?nl+(every?s.other:0):0)+(ip?ni:0);
+   pr.disabled=busy||!n;
    if(busy)return;
-   pr.textContent=!nl&&!every?'Tick at least one label':inv.checked?`🖨️ Print ${pl(nl,'label')} + ${pl(ni,'invoice')}`:`🖨️ Print ${pl(nl,'label')} only`;
+   pr.textContent=!c.length&&!every?'Tick at least one order':!n?(w=='invoices'?'No invoices for these orders':'Nothing to print')
+    :w=='both'?`🖨️ Print ${pl(nl,'label')} + ${pl(ni,'invoice')}`:w=='labels'?`🖨️ Print ${pl(nl,'label')} only`:`🖨️ Print ${pl(ni,'invoice')} only`;
    if(all)all.textContent=every?'Untick all':'Tick all'};
   picks.forEach(c=>c.onchange=lab);
   if(all)all.onclick=()=>{const t=chosen().length!=picks.length;picks.forEach(c=>c.checked=t);lab()};
-  inv.onchange=lab;lab();
+  whats.forEach(w=>w.onchange=lab);lab();
   document.querySelectorAll('ol.sel label').forEach((l,i)=>l.onclick=()=>{picks[i].checked=!picks[i].checked;lab()});
   pr.onclick=async()=>{busy=true;pr.disabled=true;prs.className='m';prs.textContent='Sending to printer…';
-   const fd=new FormData();fd.append('pdf',j.pdf);fd.append('invoices',inv.checked);
+   const fd=new FormData(),w=what();fd.append('pdf',j.pdf);fd.append('invoices',w!='labels');fd.append('print_labels',w!='invoices');
    const c=chosen();if(c.length!=picks.length)fd.append('labels',c.join(','));
    try{const r=await fetch('api/print',{method:'POST',body:fd});const k=await r.json();if(!r.ok)throw new Error(k.detail||r.status);
     prs.textContent=`Sent ${k.pages} page(s) to the printer (job ${k.job}). Tap again to reprint.`}

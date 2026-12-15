@@ -16,10 +16,12 @@ form{padding:6px}input{font-size:18px;padding:8px;width:60%}button{font-size:18p
 label.btn{display:inline-block;padding:10px 14px;background:#333;border-radius:8px;margin:6px}
 #nav{padding:8px;font-size:15px;display:flex;justify-content:space-between;background:#222}#nav a{color:#6cf;text-decoration:none}
 .add{display:inline-block;padding:8px 12px;background:#06c;border-radius:8px;margin:6px;font-size:15px}
+#ctl{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;align-items:center;padding:4px;font-size:14px}#ctl input[type=range]{width:38%;padding:0}#ctl button{font-size:15px;padding:6px 10px}
 </style></head><body>
 <div id="nav"><b>📦 Pack Check</b> <a href="./">🖨️ PDF → 4×6 labels</a></div>
 <div id="cam"><video id="v" playsinline muted></video><div id="line"></div></div>
-<div id="st">Starting camera…</div>
+<div id="ctl"><button id="camsw" style="display:none">🔄 Camera</button><button id="afb" style="display:none">🎯 Auto focus</button><label id="zl" style="display:none">🔍 <input type="range" id="zoom"></label><label id="fl" style="display:none">Focus <input type="range" id="focus"></label></div>
+<div id="st">Starting camera… (tap the video to focus)</div>
 <label class="btn" id="photo" style="display:none">📷 Scan from photo<input type="file" accept="image/*" capture="environment" id="file" hidden></label>
 <form id="f"><input id="awb" inputmode="numeric" placeholder="Type AWB / order ID"><button>Check</button></form>
 <div id="res"></div>
@@ -50,9 +52,34 @@ document.getElementById('f').onsubmit=e=>{e.preventDefault();last='';show(docume
 const hints=new Map();const reader=new ZXing.BrowserMultiFormatReader();
 document.getElementById('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;const u=URL.createObjectURL(f);
  try{const img=new Image();img.src=u;await img.decode();const r=await reader.decodeFromImage(img);last='';show(r.getText())}catch(x){st.textContent='No barcode found in photo, try again closer'}};
+let track=null,cams=[];const $=id=>document.getElementById(id);
+async function openCam(id){if(track)track.stop();
+ const vc={width:{ideal:1920},height:{ideal:1080},focusMode:{ideal:'continuous'}};
+ if(id)vc.deviceId={exact:id};else vc.facingMode={ideal:'environment'};
+ const s=await navigator.mediaDevices.getUserMedia({video:vc});v.srcObject=s;await v.play();track=s.getVideoTracks()[0];
+ try{cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput')}catch(e){}
+ if(!id&&localStorage.camId&&cams.some(c=>c.deviceId===localStorage.camId)&&track.getSettings().deviceId!==localStorage.camId)return openCam(localStorage.camId);
+ $('camsw').style.display=cams.length>1?'':'none';setupCtl()}
+function setupCtl(){const c=track.getCapabilities?track.getCapabilities():{},s=track.getSettings();
+ if((c.focusMode||[]).includes('continuous'))track.applyConstraints({advanced:[{focusMode:'continuous'}]}).catch(()=>{});
+ $('afb').style.display=(c.focusMode||[]).length?'':'none';
+ if(c.zoom){const z=$('zoom');z.min=c.zoom.min;z.max=Math.min(c.zoom.max,8);z.step=c.zoom.step||0.1;z.value=localStorage.zoom||s.zoom||c.zoom.min;$('zl').style.display='';
+  track.applyConstraints({advanced:[{zoom:+z.value}]}).catch(()=>{});z.oninput=()=>{localStorage.zoom=z.value;track.applyConstraints({advanced:[{zoom:+z.value}]}).catch(()=>{})}}else $('zl').style.display='none';
+ if(c.focusDistance&&(c.focusMode||[]).includes('manual')){const f=$('focus');f.min=c.focusDistance.min;f.max=c.focusDistance.max;f.step=c.focusDistance.step||0.01;f.value=s.focusDistance||c.focusDistance.min;$('fl').style.display='';
+  f.oninput=()=>track.applyConstraints({advanced:[{focusMode:'manual',focusDistance:+f.value}]}).catch(()=>{})}else $('fl').style.display='none'}
+async function refocus(x,y){if(!track)return;const c=track.getCapabilities?track.getCapabilities():{},m=c.focusMode||[];
+ const a={};if(x!=null&&c.pointsOfInterest!==undefined)a.pointsOfInterest=[{x,y}];
+ try{if(m.includes('single-shot'))await track.applyConstraints({advanced:[{...a,focusMode:'single-shot'}]});
+  else if(m.includes('manual')&&m.includes('continuous')){await track.applyConstraints({advanced:[{focusMode:'manual'}]});}
+  if(m.includes('continuous'))setTimeout(()=>track.applyConstraints({advanced:[{...a,focusMode:'continuous'}]}).catch(()=>{}),m.includes('single-shot')?1500:100);
+  st.textContent='Focusing…'}catch(e){}}
+v.onclick=e=>{const r=v.getBoundingClientRect();refocus((e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height)};
+$('afb').onclick=()=>{$('fl').style.display==='' && ($('focus').value=$('focus').min);refocus()};
+$('camsw').onclick=async()=>{if(!cams.length)return;const cur=track.getSettings().deviceId;const i=cams.findIndex(c=>c.deviceId===cur);const n=cams[(i+1)%cams.length];
+ localStorage.camId=n.deviceId;try{await openCam(n.deviceId);st.textContent='Camera: '+(n.label||('#'+((i+1)%cams.length+1)))}catch(e){st.textContent='Could not open that camera'}};
 async function start(){await load();backfill();
  if(!window.isSecureContext||!navigator.mediaDevices){st.textContent='Live camera needs the https link. Use photo scan or type.';document.getElementById('photo').style.display='inline-block';document.getElementById('cam').style.display='none';return}
- try{const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});v.srcObject=s;await v.play()}catch(e){st.textContent='Camera blocked: '+e.message;document.getElementById('photo').style.display='inline-block';return}
+ try{await openCam()}catch(e){st.textContent='Camera blocked: '+e.message;document.getElementById('photo').style.display='inline-block';return}
  st.textContent=`Point at the AWB barcode · ${Object.keys(data.awb||{}).length} labels loaded`;
  if('BarcodeDetector' in window){const bd=new BarcodeDetector({formats:['code_128','code_39','qr_code','ean_13','data_matrix']});
   const loop=async()=>{try{const b=await bd.detect(v);for(const x of b){if(find(x.rawValue)||/^\d{10,14}$/.test(x.rawValue)){show(x.rawValue);break}}}catch(e){}setTimeout(loop,250)};loop()}

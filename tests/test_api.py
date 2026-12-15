@@ -262,6 +262,30 @@ def test_print_selected_needs_groups_in_sidecar(app, converted, sent):
     assert app.client.post('/api/print', data={'pdf': converted}).status_code == 200
 
 
+@pytest.mark.parametrize('data,pages', [
+    ({'print_labels': 'false'}, {1, 3}),                     # every invoice, no labels/unrecognised
+    ({'print_labels': 'false', 'labels': '1'}, {3}),         # one order's invoice
+    ({'print_labels': 'true', 'invoices': 'false'}, {0, 2, 4}),
+])
+def test_print_invoice_only(app, converted, sent, spy_pages, data, pages):
+    r = app.client.post('/api/print', data={'pdf': converted, **data})
+    assert r.status_code == 200 and spy_pages == [pages]
+
+
+def test_print_nothing_rejected(app, converted, sent):
+    r = app.client.post('/api/print', data={'pdf': converted, 'print_labels': 'false', 'invoices': 'false'})
+    assert r.status_code == 400 and sent == []
+
+
+def test_print_invoice_only_for_order_without_invoice(app, sent):
+    import fitz
+    doc = fitz.open()
+    synth.add_amazon_label(doc, synth.AMZ_AWB)
+    j = upload(app, ('label.pdf', doc.tobytes())).json()
+    r = app.client.post('/api/print', data={'pdf': j['pdf'], 'print_labels': 'false', 'labels': '0'})
+    assert r.status_code == 400 and 'no invoices' in r.json()['detail'] and sent == []
+
+
 def test_label_groups(app):
     assert app.label_groups(['invoice', 'label', 'invoice', 'other', 'label', 'label', 'invoice', 'invoice']) == \
         [[1, 2], [4], [5, 6, 7]]
