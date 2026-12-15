@@ -107,7 +107,7 @@ async def api_convert(files: list[UploadFile] = File(...)):
     missing = sorted({it['sku'] for r in allrec for it in r['items'] if not image_for(it['sku'])})
     return {'pdf': 'out/' + name, 'stats': stats, 'missing_images': missing,
             'no_awb': stats['labels'] - sum(1 for r in allrec if r['awb']),
-            'records': [{'awb': r['awb'], 'order': r['order'], 'channel': r['channel'],
+            'records': [{'awb': r['awb'], 'order': r['order'], 'channel': r['channel'], 'ship_date': r.get('ship_date', ''),
                          'invoices': sum(kinds[i] == 'invoice' for i in g),
                          'items': [f"{it['qty']}× {it['variant'] or it['sku']}" for it in r['items']]}
                         for r, g in zip(allrec, groups)]}
