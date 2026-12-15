@@ -106,9 +106,9 @@ def _crisp_barcodes(page, im):
             gx0, gx1, gy0, gy1, ax0, ax1 = g.width - yb, g.width - ya, xa, xb, 0, g.height
         else:
             gx0, gx1, gy0, gy1, ax0, ax1 = xa, xb, ya, yb, 0, g.width
-        s = hi / 72
-        dx = lambda px: round((r.x0 + px / s) * k)
-        dy = lambda px: round((r.y0 + px / s) * k)
+        # pixmap px -> page dots; get_pixmap rounds the clip, so go from the pixmap's own origin
+        dx = lambda px: round((pix.x + px) * DPI / hi)
+        dy = lambda px: round((pix.y + px) * DPI / hi)
         x0, x1, y0, y1 = dx(gx0), dx(gx1), dy(gy0), dy(gy1)
         along = (y1 - y0) if vertical else (x1 - x0)
         m = along // len(pattern)
