@@ -11,6 +11,9 @@ button:disabled{background:#444}
 .open,.pr{display:block;text-align:center;font-size:19px;padding:14px;background:#06c;color:#fff;border-radius:10px;text-decoration:none;margin:12px 0}
 .m{color:#aaa;font-size:14px}.warn{color:#fb4}.err{color:#f66}
 li{margin:3px 0;font-size:14px}
+ol.sel{list-style:none;padding:0}ol.sel li{display:flex;gap:10px;align-items:flex-start;padding:6px 0;border-top:1px solid #2a2a2a}
+ol.sel input{width:22px;height:22px;flex:none;margin-top:1px}
+.all{font-size:14px;color:#6cf;background:none;border:0;width:auto;padding:4px 0;margin:8px 0 0}
 .pr{background:#0a3;width:100%;border:0;font-family:inherit}
 label.c{display:block;margin-top:12px;font-size:15px}
 </style></head><body>
@@ -41,17 +44,29 @@ go.onclick=async()=>{go.disabled=true;go.textContent='Converting…';out.innerHT
   if(s.other)h+=`<p class="warn">${s.other} page(s) were not recognised as a label and were fitted whole onto 4×6. Check them.</p>`;
   if(j.no_awb)h+=`<p class="warn">${j.no_awb} label(s): AWB could not be read, so they won't show in Pack Check.</p>`;
   if(j.missing_images.length)h+=`<p class="warn">No product photo yet for: ${j.missing_images.map(esc).join(', ')}. Scan one in Pack Check and tap “Add product photo”.</p>`;
-  h+='<ol>'+j.records.map(r=>`<li>${esc(r.channel)} · AWB ${esc(r.awb||'?')} · ${esc(r.order||'?')}<br><span class="m">${r.items.map(esc).join(' · ')}</span></li>`).join('')+'</ol>';
+  if(j.records.length>1)h+=`<button class="all" id="all">Untick all</button>`;
+  h+='<ol class="sel">'+j.records.map((r,i)=>`<li><input type="checkbox" class="pick" value="${i}" checked aria-label="Print ${esc(r.awb||'label '+(i+1))}"><label>${i+1}. ${esc(r.channel)} · AWB ${esc(r.awb||'?')} · ${esc(r.order||'?')}<br><span class="m">${r.items.map(esc).join(' · ')}</span></label></li>`).join('')+'</ol>';
   out.innerHTML=h;
   const pr=document.getElementById('pr'),prs=document.getElementById('prs'),inv=document.getElementById('inv');
-  const lab=()=>pr.textContent=inv.checked?`🖨️ Print ${pl(s.labels,'label')} + ${pl(s.invoices,'invoice')}`:`🖨️ Print ${pl(s.labels,'label')} only`;
+  const picks=[...document.querySelectorAll('.pick')],all=document.getElementById('all');
+  const chosen=()=>picks.filter(c=>c.checked).map(c=>+c.value);let busy=false;
+  const lab=()=>{const c=chosen(),every=c.length==picks.length;
+   const nl=every?s.labels:c.length,ni=every?s.invoices:c.reduce((a,i)=>a+j.records[i].invoices,0);
+   pr.disabled=busy||(every?!(s.labels||s.other||(inv.checked&&s.invoices)):!nl);
+   if(busy)return;
+   pr.textContent=!nl&&!every?'Tick at least one label':inv.checked?`🖨️ Print ${pl(nl,'label')} + ${pl(ni,'invoice')}`:`🖨️ Print ${pl(nl,'label')} only`;
+   if(all)all.textContent=every?'Untick all':'Tick all'};
+  picks.forEach(c=>c.onchange=lab);
+  if(all)all.onclick=()=>{const t=chosen().length!=picks.length;picks.forEach(c=>c.checked=t);lab()};
   inv.onchange=lab;lab();
-  pr.onclick=async()=>{pr.disabled=true;prs.className='m';prs.textContent='Sending to printer…';
+  document.querySelectorAll('ol.sel label').forEach((l,i)=>l.onclick=()=>{picks[i].checked=!picks[i].checked;lab()});
+  pr.onclick=async()=>{busy=true;pr.disabled=true;prs.className='m';prs.textContent='Sending to printer…';
    const fd=new FormData();fd.append('pdf',j.pdf);fd.append('invoices',inv.checked);
+   const c=chosen();if(c.length!=picks.length)fd.append('labels',c.join(','));
    try{const r=await fetch('api/print',{method:'POST',body:fd});const k=await r.json();if(!r.ok)throw new Error(k.detail||r.status);
     prs.textContent=`Sent ${k.pages} page(s) to the printer (job ${k.job}). Tap again to reprint.`}
    catch(e){prs.className='err';prs.textContent='Print failed: '+e.message}
-   pr.disabled=false};
+   busy=false;lab()};
  }catch(e){out.innerHTML=`<p class="err">Failed: ${esc(e.message)}</p>`}
  go.disabled=false;go.textContent='Convert'};
 </script></body></html>

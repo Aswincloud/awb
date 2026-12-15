@@ -73,14 +73,14 @@ def test_convert_writes_store_and_pdf(app):
     assert j['no_awb'] == 0
     assert j['missing_images'] == sorted(['SKU-PS5-SLIM-HEX-BLACK', 'PS5-DISC-STAND-WHITE', 'PS5-PRO-STAND-DPURPLE-01'])
     assert j['records'] == [
-        {'awb': synth.AMZ_AWB, 'order': synth.AMZ_ORDER, 'channel': 'Amazon',
+        {'awb': synth.AMZ_AWB, 'order': synth.AMZ_ORDER, 'channel': 'Amazon', 'invoices': 1,
          'items': ['2× Slim disk Hex stand · BLACK', '1× Disc stand · WHITE']},
-        {'awb': synth.FK_AWB, 'order': synth.FK_ORDER, 'channel': 'Flipkart',
+        {'awb': synth.FK_AWB, 'order': synth.FK_ORDER, 'channel': 'Flipkart', 'invoices': 1,
          'items': ['3× Pro stand · DARK PURPLE']}]
     pdf = app.DATA / j['pdf']
     assert j['pdf'].startswith('out/labels-4x6-') and pdf.read_bytes().startswith(b'%PDF')
     assert json.loads(pdf.with_suffix('.json').read_text()) == {
-        'kinds': ['label', 'invoice', 'label', 'invoice', 'other']}
+        'kinds': ['label', 'invoice', 'label', 'invoice', 'other'], 'groups': [[0, 1], [2, 3]]}
     store = json.loads(app.STORE.read_text())
     assert set(store) == {synth.AMZ_AWB, synth.FK_AWB}
     assert store[synth.FK_AWB]['cod'] is True and abs(store[synth.FK_AWB]['added'] - time.time()) < 60
@@ -194,6 +194,68 @@ def test_same_second_conversions_get_separate_files(app, monkeypatch):
     assert names[0] != names[1]
     for n in names:
         assert (app.DATA / n).exists() and (app.DATA / n).with_suffix('.json').exists()
+
+
+@pytest.fixture
+def spy_pages(monkeypatch):
+    import printer
+    seen = []
+    real = printer.to_tspl
+    monkeypatch.setattr(printer, 'to_tspl',
+                        lambda b, pages=None, bold_pages=(): seen.append(pages) or real(b, pages, bold_pages))
+    return seen
+
+
+def test_convert_lists_invoices_per_label(app):
+    recs = upload(app, ('mixed.pdf', synth.mixed_pdf())).json()['records']
+    assert [r['invoices'] for r in recs] == [1, 1]
+
+
+@pytest.mark.parametrize('labels,invoices,pages', [
+    ('1', 'true', {2, 3}),          # second label + its invoice
+    ('1', 'false', {2}),            # second label only
+    ('0, 1', 'true', {0, 1, 2, 3}),  # both labels; unrecognised page not part of any label
+    ('0', 'false', {0}),
+])
+def test_print_selected_labels(app, converted, sent, spy_pages, labels, invoices, pages):
+    r = app.client.post('/api/print', data={'pdf': converted, 'labels': labels, 'invoices': invoices})
+    assert r.status_code == 200 and r.json()['pages'] == len(pages)
+    assert spy_pages == [pages] and sent[0]['data'].count(b'CLS\r\n') == len(pages)
+
+
+@pytest.mark.parametrize('labels', ['2', '-1', 'x', ','])
+def test_print_selected_labels_rejects_bad_input(app, converted, sent, labels):
+    r = app.client.post('/api/print', data={'pdf': converted, 'labels': labels})
+    assert r.status_code == 400 and sent == []
+
+
+def test_print_selected_needs_kinds_sidecar(app, converted, sent):
+    (app.DATA / converted).with_suffix('.json').unlink()
+    r = app.client.post('/api/print', data={'pdf': converted, 'labels': '0'})
+    assert r.status_code == 409 and sent == []
+
+
+def invoice_only_pdf():
+    import fitz
+    doc = fitz.open()
+    synth.add_amazon_invoice(doc, synth.AMZ_ORDER, synth.AMZ_ITEMS)
+    return doc.tobytes()
+
+
+def test_invoice_only_file_not_attached_to_previous_files_label(app, sent, spy_pages):
+    j = upload(app, ('pair.pdf', synth.amazon_pdf([(synth.AMZ_AWB, synth.AMZ_ORDER, synth.AMZ_ITEMS)])),
+               ('inv.pdf', invoice_only_pdf())).json()
+    assert [r['invoices'] for r in j['records']] == [1]
+    r = app.client.post('/api/print', data={'pdf': j['pdf'], 'labels': '0'})
+    assert r.status_code == 200 and spy_pages == [{0, 1}]  # not page 2, the other file's invoice
+    # printing everything still includes it
+    spy_pages.clear()
+    assert app.client.post('/api/print', data={'pdf': j['pdf']}).json()['pages'] == 3
+
+
+def test_label_groups(app):
+    assert app.label_groups(['invoice', 'label', 'invoice', 'other', 'label', 'label', 'invoice', 'invoice']) == \
+        [[1, 2], [4], [5, 6, 7]]
 
 
 def test_print_labels_only_needs_kinds_sidecar(app, converted, sent):
