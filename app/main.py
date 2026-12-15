@@ -135,16 +135,20 @@ def out_file(name, pattern='labels-4x6-*.pdf'):
 
 
 @app.post('/api/print')
-def api_print(pdf: str = Form(...), invoices: bool = Form(True), labels: str = Form('')):
+def api_print(pdf: str = Form(...), invoices: bool = Form(True), labels: str = Form(''),
+              print_labels: bool = Form(True)):
     """Send a converted 4x6 PDF (out/labels-*.pdf) to the thermal printer on the Pi.
-    invoices=false prints only the labels (and any unrecognised pages), skipping invoices.
-    labels="0,2" prints only those labels (0-based, as listed by /api/convert), each with
-    its invoice unless invoices=false."""
+    invoices=false skips the invoices; print_labels=false skips the labels (and unrecognised
+    pages), i.e. invoices only. labels="0,2" limits printing to those orders (0-based, as
+    listed by /api/convert)."""
     import printer
+    if not (invoices or print_labels):
+        raise HTTPException(400, 'Nothing to print: choose labels, invoices or both')
     p = out_file(pdf)
     pages = None
     meta = load(p.with_suffix('.json'), {})
     kinds = meta.get('kinds')
+    wanted = lambda i: invoices if kinds[i] == 'invoice' else print_labels
     if labels.strip():
         groups = meta.get('groups')
         if kinds is None or groups is None:  # no per-file grouping saved: don't guess
@@ -155,11 +159,14 @@ def api_print(pdf: str = Form(...), invoices: bool = Form(True), labels: str = F
             raise HTTPException(400, 'labels must be numbers like 0,2')
         if not sel or not sel <= set(range(len(groups))):
             raise HTTPException(400, f'labels must be between 0 and {len(groups) - 1}')
-        pages = {i for n in sel for i in groups[n] if invoices or kinds[i] != 'invoice'}
-    elif not invoices:
+        pages = {i for n in sel for i in groups[n] if wanted(i)}
+    elif not (invoices and print_labels):
         if kinds is None:
             raise HTTPException(409, 'This PDF was made before label-only printing existed; convert it again')
-        pages = {i for i, k in enumerate(kinds) if k != 'invoice'}
+        pages = {i for i in range(len(kinds)) if wanted(i)}
+    if pages is not None and not pages:
+        raise HTTPException(400, 'Nothing to print: no invoices for these orders'
+                            if not print_labels else 'Nothing to print')
     bold_pages = {i for i, k in enumerate(kinds or []) if k == 'invoice'}
     data, pages = printer.to_tspl(p.read_bytes(), pages, bold_pages)
     try:

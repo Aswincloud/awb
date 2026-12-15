@@ -47,7 +47,7 @@ def test_converter_upload(page, server):
     expect(link).to_be_visible()
     # stats
     expect(page.locator('#pr')).to_have_text('🖨️ Print 2 labels + 2 invoices')
-    page.uncheck('#inv')
+    page.get_by_text('Label only', exact=True).click()
     expect(page.locator('#pr')).to_have_text('🖨️ Print 2 labels only')
     expect(page.locator('#out')).to_contain_text('1 page(s) were not recognised as a label')
     expect(page.locator('#out')).to_contain_text('No product photo yet for: PS5-DISC-STAND-WHITE')
@@ -81,14 +81,14 @@ def test_converter_print_selected_labels(page, server):
     expect(pr).to_have_text('🖨️ Print 2 labels + 2 invoices')
     picks.nth(0).uncheck()
     expect(pr).to_have_text('🖨️ Print 1 label + 1 invoice')
-    page.uncheck('#inv')
+    page.get_by_text('Label only', exact=True).click()
     expect(pr).to_have_text('🖨️ Print 1 label only')
-    page.check('#inv')
+    page.get_by_text('Label + invoice', exact=True).click()
     page.click('#all')  # some unticked -> "Tick all"
     expect(pr).to_have_text('🖨️ Print 2 labels + 2 invoices')
     page.click('#all')  # all ticked -> "Untick all"
     expect(pr).to_be_disabled()
-    expect(pr).to_have_text('Tick at least one label')
+    expect(pr).to_have_text('Tick at least one order')
     page.locator('ol.sel label').nth(1).click()  # tapping the order text ticks it too
     expect(pr).to_have_text('🖨️ Print 1 label + 1 invoice')
     sent = []
@@ -109,7 +109,7 @@ def test_converter_print_stays_disabled_while_sending(page, server):
     pr.click()
     expect(pr).to_be_disabled()
     page.locator('.pick').nth(0).uncheck()  # changing the selection must not re-enable Print mid-send
-    page.uncheck('#inv')
+    page.get_by_text('Label only', exact=True).click()
     expect(pr).to_be_disabled()
     held[0].fulfill(json={'job': 1, 'pages': 3})
     expect(page.locator('#prs')).to_contain_text('Sent 3 page(s)')
@@ -125,8 +125,41 @@ def test_converter_invoice_only_batch_is_printable(page, server):
     page.set_input_files('#f', files=[{'name': 'a.pdf', 'mimeType': 'application/pdf', 'buffer': synth.unknown_pdf()}])
     page.click('#go')
     expect(page.locator('#pr')).to_be_enabled()
-    page.uncheck('#inv')
+    page.get_by_text('Label only', exact=True).click()
     expect(page.locator('#pr')).to_be_disabled()
+
+
+def test_converter_invoice_only(page, server):
+    page.goto(server.url + '/')
+    page.set_input_files('#f', files=[{'name': 'mixed.pdf', 'mimeType': 'application/pdf', 'buffer': synth.mixed_pdf()}])
+    page.click('#go')
+    pr = page.locator('#pr')
+    expect(pr).to_have_text('🖨️ Print 2 labels + 2 invoices')
+    page.get_by_text('Invoice only', exact=True).click()
+    expect(page.locator('#w-invoices')).to_be_checked()
+    expect(pr).to_have_text('🖨️ Print 2 invoices only')
+    page.locator('.pick').nth(0).uncheck()
+    expect(pr).to_have_text('🖨️ Print 1 invoice only')
+    sent = []
+    page.route('**/api/print', lambda r: (sent.append(r.request.post_data), r.fulfill(json={'job': 4, 'pages': 1})))
+    pr.click()
+    expect(page.locator('#prs')).to_contain_text('Sent 1 page(s) to the printer (job 4)')
+    body = sent[0]
+    assert 'name="invoices"\r\n\r\ntrue' in body and 'name="print_labels"\r\n\r\nfalse' in body
+    assert 'name="labels"\r\n\r\n1\r\n' in body
+
+
+def test_converter_invoice_only_without_invoices_disabled(page, server):
+    page.route('**/api/convert', lambda r: r.fulfill(json={
+        'pdf': 'out/x.pdf', 'stats': {'labels': 1, 'invoices': 0, 'other': 0, 'pages': 1, 'files': 1},
+        'missing_images': [], 'no_awb': 0,
+        'records': [{'awb': '1', 'order': 'o', 'channel': 'Amazon', 'invoices': 0, 'items': []}]}))
+    page.goto(server.url + '/')
+    page.set_input_files('#f', files=[{'name': 'a.pdf', 'mimeType': 'application/pdf', 'buffer': synth.unknown_pdf()}])
+    page.click('#go')
+    page.get_by_text('Invoice only', exact=True).click()
+    expect(page.locator('#pr')).to_be_disabled()
+    expect(page.locator('#pr')).to_have_text('No invoices for these orders')
 
 
 def test_converter_rejects_non_pdf(page, server):
