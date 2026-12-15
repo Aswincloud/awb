@@ -268,3 +268,69 @@ def test_non_barcode_pictures_untouched(monkeypatch):
     redrawn = printer.render(page).crop(box)
     monkeypatch.setattr(printer, '_crisp_barcodes', lambda page, im: None)
     assert list(redrawn.getdata()) == list(printer.render(page).crop(box).getdata())
+
+
+def _barcode_png(text, caption=False):
+    import io
+    import zxingcpp
+    from PIL import Image, ImageDraw
+    z = zxingcpp.create_barcode(text, zxingcpp.BarcodeFormat.Code128).to_image(size_hint=0)
+    mv = memoryview(z)
+    im = Image.frombytes('L', (mv.shape[1], mv.shape[0]), mv.tobytes()).resize((mv.shape[1] * 3 // 2, 30), Image.NEAREST)
+    if caption:  # human-readable line under the bars, inside the same picture
+        c = Image.new('L', (im.width, 44), 255)
+        c.paste(im, (0, 0))
+        ImageDraw.Draw(c).text((40, 32), text, fill=0)
+        im = c
+    b = io.BytesIO()
+    im.save(b, 'PNG')
+    return b.getvalue()
+
+
+def test_barcode_picture_with_caption_keeps_caption(monkeypatch):
+    """Bars get redrawn; the caption (and a ruled line) below them in the same picture is kept."""
+    import zxingcpp
+    doc = fitz.open()
+    p = doc.new_page(width=288, height=432)
+    p.insert_image(fitz.Rect(23, 300, 202, 340), stream=_barcode_png('59311232054665', caption=True))
+    p.draw_line((23, 339), (202, 339), width=1.5)
+    redrawn = printer.render(p)
+    monkeypatch.setattr(printer, '_crisp_barcodes', lambda page, im: None)
+    plain = printer.render(p)
+    k = 203 / 72
+    below = (0, int(330 * k), 812, int(345 * k))  # caption + line
+    assert list(redrawn.crop(below).getdata()) == list(plain.crop(below).getdata())
+    assert redrawn.crop((0, 0, 812, int(328 * k))).tobytes() != plain.crop((0, 0, 812, int(328 * k))).tobytes()
+    assert [b.text for b in zxingcpp.read_barcodes(redrawn.convert('L'))] == ['59311232054665']
+    widths = {n for _, n in runs([redrawn.convert('L').getpixel((x, int(310 * k))) for x in range(812)])[1:-1]}
+    assert all(w % min(widths) == 0 for w in widths)
+
+
+def test_barcode_picture_with_text_over_it_untouched(monkeypatch):
+    doc = fitz.open()
+    p = doc.new_page(width=288, height=432)
+    p.insert_image(fitz.Rect(23, 300, 202, 327), stream=_barcode_png('59311232054665'))
+    p.insert_text((60, 315), 'OVERLAY', fontsize=9)
+    redrawn = printer.render(p)
+    monkeypatch.setattr(printer, '_crisp_barcodes', lambda page, im: None)
+    assert list(redrawn.getdata()) == list(printer.render(p).getdata())
+
+
+def test_redraw_rejected_if_payload_identity_differs(monkeypatch):
+    """Verification compares bytes/symbology too, not just text: a mismatch restores the original."""
+    import zxingcpp
+    doc, _ = barcode_page()
+    real = zxingcpp.read_barcodes
+    calls = []
+
+    def fake(img, *a, **kw):
+        res = real(img, *a, **kw)
+        calls.append(1)
+        if len(calls) % 2 == 0:  # the verification read after each redraw
+            return [type('B', (), {'text': r.text, 'bytes': r.bytes + b'!', 'symbology_identifier': r.symbology_identifier,
+                                   'content_type': r.content_type})() for r in res]
+        return res
+    monkeypatch.setattr(zxingcpp, 'read_barcodes', fake)
+    redrawn = printer.render(doc[0])
+    monkeypatch.setattr(printer, '_crisp_barcodes', lambda page, im: None)
+    assert list(redrawn.getdata()) == list(printer.render(doc[0]).getdata())
