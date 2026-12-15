@@ -80,7 +80,7 @@ def test_convert_writes_store_and_pdf(app):
     pdf = app.DATA / j['pdf']
     assert j['pdf'].startswith('out/labels-4x6-') and pdf.read_bytes().startswith(b'%PDF')
     assert json.loads(pdf.with_suffix('.json').read_text()) == {
-        'kinds': ['label', 'invoice', 'label', 'invoice', 'other']}
+        'kinds': ['label', 'invoice', 'label', 'invoice', 'other'], 'groups': [[0, 1], [2, 3]]}
     store = json.loads(app.STORE.read_text())
     assert set(store) == {synth.AMZ_AWB, synth.FK_AWB}
     assert store[synth.FK_AWB]['cod'] is True and abs(store[synth.FK_AWB]['added'] - time.time()) < 60
@@ -233,6 +233,24 @@ def test_print_selected_needs_kinds_sidecar(app, converted, sent):
     (app.DATA / converted).with_suffix('.json').unlink()
     r = app.client.post('/api/print', data={'pdf': converted, 'labels': '0'})
     assert r.status_code == 409 and sent == []
+
+
+def invoice_only_pdf():
+    import fitz
+    doc = fitz.open()
+    synth.add_amazon_invoice(doc, synth.AMZ_ORDER, synth.AMZ_ITEMS)
+    return doc.tobytes()
+
+
+def test_invoice_only_file_not_attached_to_previous_files_label(app, sent, spy_pages):
+    j = upload(app, ('pair.pdf', synth.amazon_pdf([(synth.AMZ_AWB, synth.AMZ_ORDER, synth.AMZ_ITEMS)])),
+               ('inv.pdf', invoice_only_pdf())).json()
+    assert [r['invoices'] for r in j['records']] == [1]
+    r = app.client.post('/api/print', data={'pdf': j['pdf'], 'labels': '0'})
+    assert r.status_code == 200 and spy_pages == [{0, 1}]  # not page 2, the other file's invoice
+    # printing everything still includes it
+    spy_pages.clear()
+    assert app.client.post('/api/print', data={'pdf': j['pdf']}).json()['pages'] == 3
 
 
 def test_label_groups(app):

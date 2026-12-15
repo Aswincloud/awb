@@ -68,7 +68,7 @@ def data():
 @app.post('/api/convert')
 async def api_convert(files: list[UploadFile] = File(...)):
     import fitz
-    merged, allrec, kinds = fitz.open(), [], []
+    merged, allrec, kinds, groups = fitz.open(), [], [], []
     stats = {'labels': 0, 'invoices': 0, 'other': 0, 'pages': 0, 'files': 0}
     for f in files:
         b = await f.read()
@@ -80,6 +80,8 @@ async def api_convert(files: list[UploadFile] = File(...)):
             raise HTTPException(400, f'{f.filename}: could not read ({e})')
         merged.insert_pdf(fitz.open(stream=pdf, filetype='pdf'))
         allrec += recs
+        # group per file: an invoice at the start of one upload never joins the previous file's label
+        groups += [[len(kinds) + i for i in g] for g in label_groups(st['kinds'])]
         kinds += st['kinds']
         stats['files'] += 1
         for k in ('labels', 'invoices', 'other', 'pages'):
@@ -99,7 +101,7 @@ async def api_convert(files: list[UploadFile] = File(...)):
     # Unique per conversion and never overwritten, so a PDF and its page-kinds sidecar
     # always belong together (two conversions in the same second used to collide).
     name = time.strftime('labels-4x6-%Y%m%d-%H%M%S-', time.localtime(now)) + os.urandom(3).hex() + '.pdf'
-    (OUT / name).with_suffix('.json').write_text(json.dumps({'kinds': kinds}))
+    (OUT / name).with_suffix('.json').write_text(json.dumps({'kinds': kinds, 'groups': groups}))
     (OUT / name).write_bytes(merged.tobytes(garbage=3, deflate=True))
     missing = sorted({it['sku'] for r in allrec for it in r['items'] if not image_for(it['sku'])})
     return {'pdf': 'out/' + name, 'stats': stats, 'missing_images': missing,
@@ -107,7 +109,7 @@ async def api_convert(files: list[UploadFile] = File(...)):
             'records': [{'awb': r['awb'], 'order': r['order'], 'channel': r['channel'],
                          'invoices': sum(kinds[i] == 'invoice' for i in g),
                          'items': [f"{it['qty']}× {it['variant'] or it['sku']}" for it in r['items']]}
-                        for r, g in zip(allrec, label_groups(kinds))]}
+                        for r, g in zip(allrec, groups)]}
 
 
 def label_groups(kinds):
@@ -140,11 +142,12 @@ def api_print(pdf: str = Form(...), invoices: bool = Form(True), labels: str = F
     import printer
     p = out_file(pdf)
     pages = None
-    kinds = load(p.with_suffix('.json'), {}).get('kinds')
+    meta = load(p.with_suffix('.json'), {})
+    kinds = meta.get('kinds')
     if labels.strip():
         if kinds is None:
             raise HTTPException(409, 'This PDF was made before selective printing existed; convert it again')
-        groups = label_groups(kinds)
+        groups = meta.get('groups') or label_groups(kinds)
         try:
             sel = {int(x) for x in labels.split(',') if x.strip()}
         except ValueError:
