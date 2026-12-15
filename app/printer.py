@@ -80,18 +80,36 @@ def _crisp_barcodes(page, im):
         if len(found) != 1:
             continue
         b = found[0]
+        if b.content_type != zxingcpp.ContentType.Text:
+            continue  # GS1 / binary payloads: plain re-encoding could change their meaning
         try:
             sym = memoryview(zxingcpp.create_barcode(b.text, b.format).to_image(size_hint=0, with_quiet_zones=False))
         except Exception:
             continue
         pattern = [v < 128 for v in sym.tobytes()[:sym.shape[1]]]  # one entry per module, True = bar
-        ext = g.point(lambda v: 255 if v < 128 else 0).getbbox()  # extent of the bars, hi-res px
-        if not ext:
-            continue
+        # Work with the bars as vertical stripes; "rows" are lines across the bars.
+        vertical = abs(b.orientation) % 180 == 90  # bars run across the page
+        G = g.transpose(Image.Transpose.ROTATE_90) if vertical else g
+        B = G.point(lambda v: 255 if v < 128 else 0)  # 255 = dark
+        W, H = B.size
+        band = _bar_band(list(B.resize((1, H), Image.BOX).getdata()))
+        if band is None:
+            continue  # text or other marks run into the bars: leave the picture alone
+        ya, yb = band
+        cols = list(B.crop((0, ya, W, yb)).resize((W, 1), Image.BOX).getdata())
+        if sum(3 < v < 252 for v in cols) > 0.01 * W:
+            continue  # something besides bars and blank quiet zone in the bar band
+        dark = [x for x, v in enumerate(cols) if v >= 128]
+        xa, xb = dark[0], dark[-1] + 1
+        # back to picture px (undo the rotation), then to printer dots on the page
+        if vertical:
+            gx0, gx1, gy0, gy1, ax0, ax1 = g.width - yb, g.width - ya, xa, xb, 0, g.height
+        else:
+            gx0, gx1, gy0, gy1, ax0, ax1 = xa, xb, ya, yb, 0, g.width
         s = hi / 72
-        x0, y0 = round((r.x0 + ext[0] / s) * k), round((r.y0 + ext[1] / s) * k)
-        x1, y1 = round((r.x0 + ext[2] / s) * k), round((r.y0 + ext[3] / s) * k)
-        vertical = (y1 - y0) > (x1 - x0)
+        dx = lambda px: round((r.x0 + px / s) * k)
+        dy = lambda px: round((r.y0 + px / s) * k)
+        x0, x1, y0, y1 = dx(gx0), dx(gx1), dy(gy0), dy(gy1)
         along = (y1 - y0) if vertical else (x1 - x0)
         m = along // len(pattern)
         if m < 2:
@@ -99,8 +117,14 @@ def _crisp_barcodes(page, im):
         tl, tr = b.position.top_left, b.position.top_right
         if (tr.y < tl.y) if vertical else (tr.x < tl.x):
             pattern = pattern[::-1]  # keep the original reading direction
-        # Wipe the whole picture (rounding can leave a 1-dot sliver of an old bar in the quiet zone).
-        wipe = (int(r.x0 * k), int(r.y0 * k), min(im.width, int(r.x1 * k) + 1), min(im.height, int(r.y1 * k) + 1))
+        # Wipe the bar band only, across the whole picture length (quiet zones included, so no
+        # sliver of an old bar survives); lines, captions etc. outside the band are kept.
+        if vertical:
+            x0, x1 = x0 - 1, x1 + 1
+            wipe = (max(0, x0), max(0, dy(ax0)), min(im.width, x1), min(im.height, dy(ax1)))
+        else:
+            y0, y1 = y0 - 1, y1 + 1
+            wipe = (max(0, dx(ax0)), max(0, y0), min(im.width, dx(ax1)), min(im.height, y1))
         before = im.crop(wipe)
         draw.rectangle((wipe[0], wipe[1], wipe[2] - 1, wipe[3] - 1), fill=255)
         start = (y0 if vertical else x0) + (along - m * len(pattern)) // 2
@@ -116,8 +140,36 @@ def _crisp_barcodes(page, im):
             i = j
         pad = 12
         check = im.crop((max(0, x0 - pad), max(0, y0 - pad), x1 + pad, y1 + pad))
-        if [x.text for x in zxingcpp.read_barcodes(check, formats=b.format)] != [b.text]:
+        ident = lambda x: (x.text, x.bytes, x.symbology_identifier, x.content_type)
+        if [ident(x) for x in zxingcpp.read_barcodes(check, formats=b.format)] != [ident(b)]:
             im.paste(before, wipe[:2])  # redraw didn't verify: keep the original
+
+
+def _bar_band(rows):
+    """rows: dark share (0-255) of each line across a barcode picture. Returns (start, end) of
+    the bars: the longest run of non-blank lines, if every line in it has the same dark share
+    (a bar pattern repeats on every line); None if anything else touches the bars."""
+    runs, i = [], 0
+    while i < len(rows):
+        if rows[i] > 0:
+            j = i
+            while j < len(rows) and rows[j] > 0:
+                j += 1
+            runs.append((i, j))
+            i = j
+        else:
+            i += 1
+    if not runs:
+        return None
+    a, z = max(runs, key=lambda t: t[1] - t[0])
+    while z - a > 4 and abs(rows[a] - rows[a + 1]) > 6:
+        a += 1  # resampling can soften the first/last line
+    while z - a > 4 and abs(rows[z - 1] - rows[z - 2]) > 6:
+        z -= 1
+    mid = sorted(rows[a:z])[(z - a) // 2]
+    if z - a < 8 or not 20 < mid < 235 or any(abs(v - mid) > 6 for v in rows[a:z]):
+        return None
+    return a, z
 
 
 def _page_bitmap(page, bold=0):
