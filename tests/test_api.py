@@ -253,6 +253,15 @@ def test_invoice_only_file_not_attached_to_previous_files_label(app, sent, spy_p
     assert app.client.post('/api/print', data={'pdf': j['pdf']}).json()['pages'] == 3
 
 
+def test_print_selected_needs_groups_in_sidecar(app, converted, sent):
+    side = (app.DATA / converted).with_suffix('.json')
+    meta = json.loads(side.read_text())
+    side.write_text(json.dumps({'kinds': meta['kinds']}))  # sidecar from before per-file groups
+    r = app.client.post('/api/print', data={'pdf': converted, 'labels': '0'})
+    assert r.status_code == 409 and 'convert it again' in r.json()['detail'] and sent == []
+    assert app.client.post('/api/print', data={'pdf': converted}).status_code == 200
+
+
 def test_label_groups(app):
     assert app.label_groups(['invoice', 'label', 'invoice', 'other', 'label', 'label', 'invoice', 'invoice']) == \
         [[1, 2], [4], [5, 6, 7]]
