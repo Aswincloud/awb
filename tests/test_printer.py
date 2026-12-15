@@ -232,6 +232,8 @@ def runs(line):
         else:
             out.append((a, n))
             n = 1
+    if line:
+        out.append((line[-1], n))
     return out
 
 
