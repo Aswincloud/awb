@@ -96,9 +96,11 @@ async def api_convert(files: list[UploadFile] = File(...)):
     for p in [*OUT.glob('*.pdf'), *OUT.glob('*.json')]:
         if now - p.stat().st_mtime > 7 * 86400:
             p.unlink()
-    name = time.strftime('labels-4x6-%Y%m%d-%H%M%S.pdf', time.localtime(now))
-    (OUT / name).write_bytes(merged.tobytes(garbage=3, deflate=True))
+    # Unique per conversion and never overwritten, so a PDF and its page-kinds sidecar
+    # always belong together (two conversions in the same second used to collide).
+    name = time.strftime('labels-4x6-%Y%m%d-%H%M%S-', time.localtime(now)) + os.urandom(3).hex() + '.pdf'
     (OUT / name).with_suffix('.json').write_text(json.dumps({'kinds': kinds}))
+    (OUT / name).write_bytes(merged.tobytes(garbage=3, deflate=True))
     missing = sorted({it['sku'] for r in allrec for it in r['items'] if not image_for(it['sku'])})
     return {'pdf': 'out/' + name, 'stats': stats, 'missing_images': missing,
             'no_awb': stats['labels'] - sum(1 for r in allrec if r['awb']),
@@ -106,21 +108,29 @@ async def api_convert(files: list[UploadFile] = File(...)):
                          'items': [f"{it['qty']}× {it['variant'] or it['sku']}" for it in r['items']]} for r in allrec]}
 
 
+def out_file(name, pattern='labels-4x6-*.pdf'):
+    """A generated PDF in OUT, looked up by name among the files actually there
+    (the request never becomes part of a path), else 404."""
+    found = {p.name: p for p in OUT.glob(pattern)}.get(Path(name).name)
+    if found is None:
+        raise HTTPException(404, 'PDF not found (older than 7 days?)')
+    return found
+
+
 @app.post('/api/print')
 def api_print(pdf: str = Form(...), invoices: bool = Form(True)):
     """Send a converted 4x6 PDF (out/labels-*.pdf) to the thermal printer on the Pi.
     invoices=false prints only the labels (and any unrecognised pages), skipping invoices."""
     import printer
-    p = OUT / Path(pdf).name
-    if not p.exists():
-        raise HTTPException(404, 'PDF not found (older than 7 days?)')
+    p = out_file(pdf)
     pages = None
+    kinds = load(p.with_suffix('.json'), {}).get('kinds')
     if not invoices:
-        kinds = load(p.with_suffix('.json'), {}).get('kinds')
         if kinds is None:
             raise HTTPException(409, 'This PDF was made before label-only printing existed; convert it again')
-        pages = [i for i, k in enumerate(kinds) if k != 'invoice']
-    data, pages = printer.to_tspl(p.read_bytes(), pages)
+        pages = {i for i, k in enumerate(kinds) if k != 'invoice'}
+    bold_pages = {i for i, k in enumerate(kinds or []) if k == 'invoice'}
+    data, pages = printer.to_tspl(p.read_bytes(), pages, bold_pages)
     try:
         job = printer.send(data, job_name=p.name)
     except Exception as e:
@@ -130,9 +140,7 @@ def api_print(pdf: str = Form(...), invoices: bool = Form(True)):
 
 @app.get('/out/{name}')
 def out_pdf(name: str):
-    p = OUT / Path(name).name
-    if not p.exists():
-        raise HTTPException(404)
+    p = out_file(name, '*.pdf')
     return FileResponse(p, media_type='application/pdf', filename=p.name,
                         content_disposition_type='inline')
 

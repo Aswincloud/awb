@@ -159,11 +159,41 @@ def test_print_labels_only_skips_invoices(app, converted, sent, monkeypatch):
     import printer
     seen = []
     real = printer.to_tspl
-    monkeypatch.setattr(printer, 'to_tspl', lambda b, pages=None: seen.append(pages) or real(b, pages))
+    monkeypatch.setattr(printer, 'to_tspl',
+                        lambda b, pages=None, bold_pages=(): seen.append((pages, bold_pages)) or real(b, pages, bold_pages))
     r = app.client.post('/api/print', data={'pdf': converted, 'invoices': 'false'})
     assert r.status_code == 200 and r.json() == {'job': 7, 'pages': 3}
-    assert seen == [[0, 2, 4]]  # label, label, other
+    assert seen == [({0, 2, 4}, {1, 3})]  # label, label, other; invoices (if printed) get bold text
     assert sent[0]['data'].count(b'CLS\r\n') == 3
+
+
+def test_print_all_pages_bolds_only_invoices(app, converted, sent, monkeypatch):
+    import printer
+    seen = []
+    real = printer.to_tspl
+    monkeypatch.setattr(printer, 'to_tspl',
+                        lambda b, pages=None, bold_pages=(): seen.append((pages, bold_pages)) or real(b, pages, bold_pages))
+    assert app.client.post('/api/print', data={'pdf': converted}).status_code == 200
+    assert seen == [(None, {1, 3})]
+
+
+@pytest.mark.parametrize('name', ['../awb.json', 'out/../awb.json', 'awb.json', 'labels-4x6-x.pdf', 'out/labels.pdf'])
+def test_print_rejects_non_output_names(app, sent, name):
+    (app.DATA / 'out' / 'labels.pdf').write_bytes(b'%PDF-1.4')
+    r = app.client.post('/api/print', data={'pdf': name})
+    assert r.status_code == 404 and sent == []
+
+
+def test_same_second_conversions_get_separate_files(app, monkeypatch):
+    monkeypatch.setattr(app.time, 'time', lambda: 1797000000.0)
+    names = []
+    for _ in range(2):
+        r = upload(app, ('mixed.pdf', synth.mixed_pdf()))
+        assert r.status_code == 200
+        names.append(r.json()['pdf'])
+    assert names[0] != names[1]
+    for n in names:
+        assert (app.DATA / n).exists() and (app.DATA / n).with_suffix('.json').exists()
 
 
 def test_print_labels_only_needs_kinds_sidecar(app, converted, sent):
