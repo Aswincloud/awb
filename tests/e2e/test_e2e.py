@@ -72,6 +72,32 @@ def test_converter_upload(page, server):
     expect(page.locator('#banner')).to_have_text('✓ Flipkart order')
 
 
+def test_converter_print_selected_labels(page, server):
+    page.goto(server.url + '/')
+    page.set_input_files('#f', files=[{'name': 'mixed.pdf', 'mimeType': 'application/pdf', 'buffer': synth.mixed_pdf()}])
+    page.click('#go')
+    pr, picks = page.locator('#pr'), page.locator('.pick')
+    expect(picks).to_have_count(2)
+    expect(pr).to_have_text('🖨️ Print 2 labels + 2 invoices')
+    picks.nth(0).uncheck()
+    expect(pr).to_have_text('🖨️ Print 1 label + 1 invoice')
+    page.uncheck('#inv')
+    expect(pr).to_have_text('🖨️ Print 1 label only')
+    page.check('#inv')
+    page.click('#all')  # some unticked -> "Tick all"
+    expect(pr).to_have_text('🖨️ Print 2 labels + 2 invoices')
+    page.click('#all')  # all ticked -> "Untick all"
+    expect(pr).to_be_disabled()
+    expect(pr).to_have_text('Tick at least one label')
+    page.locator('ol.sel label').nth(1).click()  # tapping the order text ticks it too
+    expect(pr).to_have_text('🖨️ Print 1 label + 1 invoice')
+    sent = []
+    page.route('**/api/print', lambda r: (sent.append(r.request.post_data), r.fulfill(json={'job': 3, 'pages': 2})))
+    pr.click()
+    expect(page.locator('#prs')).to_contain_text('Sent 2 page(s) to the printer (job 3)')
+    assert 'name="labels"\r\n\r\n1\r\n' in sent[0] and 'name="invoices"\r\n\r\ntrue' in sent[0]
+
+
 def test_converter_rejects_non_pdf(page, server):
     page.goto(server.url + '/')
     page.set_input_files('#f', files=[{'name': 'x.pdf', 'mimeType': 'application/pdf', 'buffer': b'not a pdf'}])

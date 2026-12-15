@@ -105,7 +105,21 @@ async def api_convert(files: list[UploadFile] = File(...)):
     return {'pdf': 'out/' + name, 'stats': stats, 'missing_images': missing,
             'no_awb': stats['labels'] - sum(1 for r in allrec if r['awb']),
             'records': [{'awb': r['awb'], 'order': r['order'], 'channel': r['channel'],
-                         'items': [f"{it['qty']}× {it['variant'] or it['sku']}" for it in r['items']]} for r in allrec]}
+                         'invoices': sum(kinds[i] == 'invoice' for i in g),
+                         'items': [f"{it['qty']}× {it['variant'] or it['sku']}" for it in r['items']]}
+                        for r, g in zip(allrec, label_groups(kinds))]}
+
+
+def label_groups(kinds):
+    """Page indices per label, in label order (= record order): the label page and the
+    invoice page(s) that follow it. Unrecognised pages belong to no label."""
+    groups = []
+    for i, k in enumerate(kinds):
+        if k == 'label':
+            groups.append([i])
+        elif k == 'invoice' and groups:
+            groups[-1].append(i)
+    return groups
 
 
 def out_file(name, pattern='labels-4x6-*.pdf'):
@@ -118,14 +132,27 @@ def out_file(name, pattern='labels-4x6-*.pdf'):
 
 
 @app.post('/api/print')
-def api_print(pdf: str = Form(...), invoices: bool = Form(True)):
+def api_print(pdf: str = Form(...), invoices: bool = Form(True), labels: str = Form('')):
     """Send a converted 4x6 PDF (out/labels-*.pdf) to the thermal printer on the Pi.
-    invoices=false prints only the labels (and any unrecognised pages), skipping invoices."""
+    invoices=false prints only the labels (and any unrecognised pages), skipping invoices.
+    labels="0,2" prints only those labels (0-based, as listed by /api/convert), each with
+    its invoice unless invoices=false."""
     import printer
     p = out_file(pdf)
     pages = None
     kinds = load(p.with_suffix('.json'), {}).get('kinds')
-    if not invoices:
+    if labels.strip():
+        if kinds is None:
+            raise HTTPException(409, 'This PDF was made before selective printing existed; convert it again')
+        groups = label_groups(kinds)
+        try:
+            sel = {int(x) for x in labels.split(',') if x.strip()}
+        except ValueError:
+            raise HTTPException(400, 'labels must be numbers like 0,2')
+        if not sel or not sel <= set(range(len(groups))):
+            raise HTTPException(400, f'labels must be between 0 and {len(groups) - 1}')
+        pages = {i for n in sel for i in groups[n] if invoices or kinds[i] != 'invoice'}
+    elif not invoices:
         if kinds is None:
             raise HTTPException(409, 'This PDF was made before label-only printing existed; convert it again')
         pages = {i for i, k in enumerate(kinds) if k != 'invoice'}
