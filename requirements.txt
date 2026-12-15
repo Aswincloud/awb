@@ -4,3 +4,4 @@ python-multipart==0.0.*
 pymupdf==1.25.*
 zxing-cpp==2.3.*
 pillow==11.*
+pytesseract==0.3.*
