@@ -184,6 +184,18 @@ def test_print_rejects_non_output_names(app, sent, name):
     assert r.status_code == 404 and sent == []
 
 
+def test_same_second_conversions_get_separate_files(app, monkeypatch):
+    monkeypatch.setattr(app.time, 'time', lambda: 1797000000.0)
+    names = []
+    for _ in range(2):
+        r = upload(app, ('mixed.pdf', synth.mixed_pdf()))
+        assert r.status_code == 200
+        names.append(r.json()['pdf'])
+    assert names[0] != names[1]
+    for n in names:
+        assert (app.DATA / n).exists() and (app.DATA / n).with_suffix('.json').exists()
+
+
 def test_print_labels_only_needs_kinds_sidecar(app, converted, sent):
     (app.DATA / converted).with_suffix('.json').unlink()
     r = app.client.post('/api/print', data={'pdf': converted, 'invoices': 'false'})

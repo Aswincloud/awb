@@ -96,9 +96,11 @@ async def api_convert(files: list[UploadFile] = File(...)):
     for p in [*OUT.glob('*.pdf'), *OUT.glob('*.json')]:
         if now - p.stat().st_mtime > 7 * 86400:
             p.unlink()
-    name = time.strftime('labels-4x6-%Y%m%d-%H%M%S.pdf', time.localtime(now))
-    (OUT / name).write_bytes(merged.tobytes(garbage=3, deflate=True))
+    # Unique per conversion and never overwritten, so a PDF and its page-kinds sidecar
+    # always belong together (two conversions in the same second used to collide).
+    name = time.strftime('labels-4x6-%Y%m%d-%H%M%S-', time.localtime(now)) + os.urandom(3).hex() + '.pdf'
     (OUT / name).with_suffix('.json').write_text(json.dumps({'kinds': kinds}))
+    (OUT / name).write_bytes(merged.tobytes(garbage=3, deflate=True))
     missing = sorted({it['sku'] for r in allrec for it in r['items'] if not image_for(it['sku'])})
     return {'pdf': 'out/' + name, 'stats': stats, 'missing_images': missing,
             'no_awb': stats['labels'] - sum(1 for r in allrec if r['awb']),
