@@ -48,3 +48,6 @@ heat bleed. Anything that doesn't decode and re-verify is printed as-is.
 The printer speaks TSPL (confirmed from Helett's own Linux driver, `aiyinex-printer-driver` 3.0.2,
 whose CUPS filter emits the same SIZE/GAP/DENSITY/BITMAP/PRINT commands; its defaults are also gap
 labels, density 8). That driver has an arm64 .deb and is a fallback only if raw TSPL ever misbehaves.
+
+## Scan log
+Every Pack Check scan is POSTed to `/api/scan` and appended to `data/scans.jsonl` (awb, order, code, channel, sku, status packed|dup|cancelled|notfound, ts ms). Read with `GET /api/scans?since=<ms>`. On first load the scanner uploads its old localStorage scans once (backfill).

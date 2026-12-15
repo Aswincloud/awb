@@ -10,6 +10,7 @@ from labels import convert
 DATA = Path(os.environ.get('DATA', '/data'))
 STORE, ENRICH = DATA / 'awb.json', DATA / 'enrich.json'
 IMG, OUT = DATA / 'img', DATA / 'out'
+SCANS = DATA / 'scans.jsonl'
 for d in (IMG, OUT):
     d.mkdir(parents=True, exist_ok=True)
 STATIC = Path(__file__).parent / 'static'
@@ -192,6 +193,48 @@ async def api_image(sku: str = Form(...), file: UploadFile = File(...)):
     im.thumbnail((800, 800))
     im.save(IMG / (safe(sku) + '.jpg'), quality=85)
     return {'ok': True, 'image': 'img/' + safe(sku) + '.jpg'}
+
+
+@app.post('/api/scan')
+async def api_scan(body: dict):
+    """Log one Pack Check scan (or a list, for the localStorage backfill)."""
+    items = body.get('items') if isinstance(body.get('items'), list) else [body]
+    keep = ('awb', 'order', 'code', 'channel', 'sku', 'status', 'ts')
+    with lock:
+        seen = {(r.get('awb') or r.get('code'), r.get('ts')) for r in read_scans()}
+        new = []
+        for it in items:
+            r = {k: it.get(k) for k in keep if it.get(k) not in (None, '')}
+            if not r.get('ts'):
+                r['ts'] = int(time.time() * 1000)
+            key = (r.get('awb') or r.get('code'), r['ts'])
+            if key in seen:
+                continue
+            seen.add(key)
+            new.append(r)
+        if new:
+            with SCANS.open('a') as f:
+                f.writelines(json.dumps(r) + '\n' for r in new)
+    return {'ok': True, 'added': len(new)}
+
+
+def read_scans():
+    out = []
+    try:
+        for line in SCANS.read_text().splitlines():
+            try:
+                out.append(json.loads(line))
+            except Exception:
+                pass
+    except FileNotFoundError:
+        pass
+    return out
+
+
+@app.get('/api/scans')
+def api_scans(since: int = 0):
+    """Scans with ts (ms) >= since, oldest first."""
+    return sorted((r for r in read_scans() if r.get('ts', 0) >= since), key=lambda r: r.get('ts', 0))
 
 
 app.mount('/', StaticFiles(directory=STATIC), name='static')
