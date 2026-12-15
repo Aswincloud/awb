@@ -336,3 +336,49 @@ def test_redraw_rejected_if_payload_identity_differs(monkeypatch):
     redrawn = printer.render(doc[0])
     monkeypatch.setattr(printer, '_crisp_barcodes', lambda page, im: None)
     assert list(redrawn.getdata()) == list(printer.render(doc[0]).getdata())
+
+
+def label_picture_page(shift=0.0):
+    """Amazon-style page: one 1216x1824 (304 dpi) black/white picture covering the 4x6 page,
+    with thin 1-px lines that a straight 203 dpi render would fatten or drop."""
+    import io
+    from PIL import Image, ImageDraw
+    pic = Image.new('1', (1216, 1824), 1)
+    d = ImageDraw.Draw(pic)
+    for i in range(40):
+        d.line((100, 200 + i * 9, 1100, 200 + i * 9), fill=0, width=1 + i % 3)
+    d.rectangle((300, 900, 900, 1500), fill=0)
+    b = io.BytesIO()
+    pic.save(b, 'PNG')
+    doc = fitz.open()
+    p = doc.new_page(width=288, height=432)
+    p.insert_image(fitz.Rect(0, shift, 288, 432 + shift), stream=b.getvalue())
+    return doc, pic
+
+
+@pytest.mark.parametrize('shift', [0.0, 3.9])
+def test_label_picture_majority_downsample(shift):
+    from PIL import Image
+    doc, pic = label_picture_page(shift)
+    out = printer.render(doc[0]).convert('L')
+    z = 1216 / 288
+    pix = doc[0].get_pixmap(matrix=fitz.Matrix(z, z), colorspace=fitz.csGRAY, alpha=False)
+    hi = Image.frombytes('L', (pix.width, pix.height), pix.samples).point(lambda v: 255 if v > 127 else 0)
+    want = hi.resize(out.size, Image.BOX).point(lambda v: 255 if v > 127 else 0)
+    k = 203 / 72
+    top = int(shift * k) + 1
+    assert out.crop((0, top, 812, 1218)).tobytes() == want.crop((0, top, 812, 1218)).tobytes()
+
+
+def test_low_res_full_page_picture_left_to_plain_render(monkeypatch):
+    """A full-page picture no sharper than the printer is rendered the normal way."""
+    import io
+    from PIL import Image
+    b = io.BytesIO()
+    Image.new('L', (600, 900), 200).save(b, 'PNG')
+    doc = fitz.open()
+    p = doc.new_page(width=288, height=432)
+    p.insert_image(p.rect, stream=b.getvalue())
+    out = printer.render(p)
+    monkeypatch.setattr(printer, '_label_picture', lambda page, im: None)
+    assert out.tobytes() == printer.render(p).tobytes()

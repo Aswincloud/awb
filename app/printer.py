@@ -11,6 +11,7 @@ Env (all optional):
   TSPL_SPEED     4             inches/s
   TSPL_DIRECTION 1             1 or 0: flips the print 180° if labels come out upside down
   INVOICE_BOLD   1             invoice text weight: 0 = plain, 1 = slightly bolder (picked on paper), 2 = bold.
+  (Amazon labels, one ~304 dpi picture, are downsampled by majority per dot instead; see _label_picture.)
                  A4 invoices are shrunk ~50% onto 4x6, so their small text ends up 1 dot thick,
                  which thermal heads print faint/broken. Labels are always plain (barcode bar
                  widths must not change).
@@ -43,6 +44,7 @@ def render(page, bold=0):
         im = im.filter(ImageFilter.MinFilter(3)).resize(size, Image.NEAREST)
     else:
         im = _gray(page).point(lambda v: 255 if v > 160 else 0)
+        _label_picture(page, im)
         _crisp_barcodes(page, im)
     if bold:
         # Keep pictures (GST QR code, logo, signature) plain: thickening fills in QR modules.
@@ -54,6 +56,32 @@ def render(page, bold=0):
             if box[2] > box[0] and box[3] > box[1]:
                 im.paste(plain.crop(box), box[:2])
     return im.convert('1', dither=Image.Dither.NONE)
+
+
+def _label_picture(page, im):
+    """Amazon's label is one ~304 dpi black/white picture covering the page. Rendering it straight
+    at 203 dpi and cutting at 160 fattens strokes and fills small text in ("DELIVERY" -> "DEUVERY").
+    Instead render it at its own resolution and give each printer dot the majority colour of the
+    picture pixels under it (picked over bolder cuts on a printed comparison)."""
+    from PIL import Image
+    area = page.rect.width * page.rect.height
+    for info in page.get_image_info():
+        r = fitz.Rect(info['bbox']) & page.rect
+        if r.is_empty or r.width * r.height < 0.8 * area:
+            continue
+        full = fitz.Rect(info['bbox'])  # unclipped: a picture running off the page keeps its scale
+        native = max(info['width'], info['height']) / max(full.width, full.height)  # picture px per pt
+        if native <= DPI / 72 * 1.2:
+            continue  # not sharper than the printer: nothing to gain
+        # Snap so the page renders to whole picture pixels (bbox is often 431.99.. not 432 pt;
+        # an off-by-one render size would resample every pixel).
+        native = round(page.rect.width * native) / page.rect.width
+        hi = _gray(page, native / (DPI / 72)).point(lambda v: 255 if v > 127 else 0)
+        fine = hi.resize(im.size, Image.BOX).point(lambda v: 255 if v > 127 else 0)
+        box = (int(r.x0 * DPI / 72), int(r.y0 * DPI / 72),
+               min(im.width, round(r.x1 * DPI / 72)), min(im.height, round(r.y1 * DPI / 72)))
+        im.paste(fine.crop(box), box[:2])
+        return
 
 
 def _crisp_barcodes(page, im):
