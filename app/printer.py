@@ -43,6 +43,7 @@ def render(page, bold=0):
         im = im.filter(ImageFilter.MinFilter(3)).resize(size, Image.NEAREST)
     else:
         im = _gray(page).point(lambda v: 255 if v > 160 else 0)
+        _crisp_barcodes(page, im)
     if bold:
         # Keep pictures (GST QR code, logo, signature) plain: thickening fills in QR modules.
         plain = render(page, 0).convert('L')
@@ -53,6 +54,70 @@ def render(page, bold=0):
             if box[2] > box[0] and box[3] > box[1]:
                 im.paste(plain.crop(box), box[:2])
     return im.convert('1', dither=Image.Dither.NONE)
+
+
+def _crisp_barcodes(page, im):
+    """Redraw 1D barcodes that are embedded as small pictures (Flipkart's AWB barcodes) so
+    every module is a whole number of dots.
+
+    Scaling a ~200 px barcode picture onto ~480 dots gives 2.4 dots per module, i.e. bars and
+    gaps randomly 2 or 3 dots wide. Phones cope; courier scanners often don't, especially for a
+    vertical barcode, whose bars run along the print head where heat bleed closes the 2-dot
+    gaps. So: decode the picture, re-encode the same value, draw it with integer module width
+    inside the same box, and for vertical barcodes shave 1 dot off each bar to offset the bleed.
+    Anything that doesn't decode cleanly, or doesn't re-verify afterwards, is left untouched."""
+    import zxingcpp
+    from PIL import Image, ImageDraw
+    k, hi = DPI / 72, 600
+    draw = ImageDraw.Draw(im)
+    for info in page.get_image_info():
+        r = fitz.Rect(info['bbox']) & page.rect
+        if r.is_empty or max(r.width, r.height) < 2.5 * min(r.width, r.height):
+            continue  # barcodes are long and thin; skip photos, QR/DataMatrix, whole-label images
+        pix = page.get_pixmap(clip=r, dpi=hi, colorspace=fitz.csGRAY, alpha=False)
+        g = Image.frombytes('L', (pix.width, pix.height), pix.samples)
+        found = zxingcpp.read_barcodes(g, formats=zxingcpp.BarcodeFormat.LinearCodes)
+        if len(found) != 1:
+            continue
+        b = found[0]
+        try:
+            sym = memoryview(zxingcpp.create_barcode(b.text, b.format).to_image(size_hint=0, with_quiet_zones=False))
+        except Exception:
+            continue
+        pattern = [v < 128 for v in sym.tobytes()[:sym.shape[1]]]  # one entry per module, True = bar
+        ext = g.point(lambda v: 255 if v < 128 else 0).getbbox()  # extent of the bars, hi-res px
+        if not ext:
+            continue
+        s = hi / 72
+        x0, y0 = round((r.x0 + ext[0] / s) * k), round((r.y0 + ext[1] / s) * k)
+        x1, y1 = round((r.x0 + ext[2] / s) * k), round((r.y0 + ext[3] / s) * k)
+        vertical = (y1 - y0) > (x1 - x0)
+        along = (y1 - y0) if vertical else (x1 - x0)
+        m = along // len(pattern)
+        if m < 2:
+            continue
+        tl, tr = b.position.top_left, b.position.top_right
+        if (tr.y < tl.y) if vertical else (tr.x < tl.x):
+            pattern = pattern[::-1]  # keep the original reading direction
+        # Wipe the whole picture (rounding can leave a 1-dot sliver of an old bar in the quiet zone).
+        wipe = (int(r.x0 * k), int(r.y0 * k), min(im.width, int(r.x1 * k) + 1), min(im.height, int(r.y1 * k) + 1))
+        before = im.crop(wipe)
+        draw.rectangle((wipe[0], wipe[1], wipe[2] - 1, wipe[3] - 1), fill=255)
+        start = (y0 if vertical else x0) + (along - m * len(pattern)) // 2
+        shave = 1 if vertical and m >= 3 else 0
+        i = 0
+        while i < len(pattern):
+            j = i
+            while j < len(pattern) and pattern[j] == pattern[i]:
+                j += 1
+            if pattern[i]:
+                a, z = start + i * m, start + j * m - 1 - shave
+                draw.rectangle((x0, a, x1 - 1, z) if vertical else (a, y0, z, y1 - 1), fill=0)
+            i = j
+        pad = 12
+        check = im.crop((max(0, x0 - pad), max(0, y0 - pad), x1 + pad, y1 + pad))
+        if [x.text for x in zxingcpp.read_barcodes(check, formats=b.format)] != [b.text]:
+            im.paste(before, wipe[:2])  # redraw didn't verify: keep the original
 
 
 def _page_bitmap(page, bold=0):

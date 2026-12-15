@@ -204,3 +204,67 @@ def test_bold_only_on_requested_pages(monkeypatch):
     data, _ = printer.to_tspl(doc.tobytes(), bold_pages={1})
     (_, _, a), (_, _, b) = bitmaps(data)
     assert a == b
+
+
+def barcode_page(text='59311232054665'):
+    """4x6 page with a 1-px-per-module Code128 picture stretched non-integer (like Flipkart's):
+    once vertical (rotated), once horizontal, plus a non-barcode picture."""
+    import io
+    import zxingcpp
+    from PIL import Image
+    z = zxingcpp.create_barcode(text, zxingcpp.BarcodeFormat.Code128).to_image(size_hint=0)
+    mv = memoryview(z)
+    im = Image.frombytes('L', (mv.shape[1], mv.shape[0]), mv.tobytes()).resize((mv.shape[1] * 3 // 2, 30), Image.NEAREST)
+    png = lambda i: (lambda b: (i.save(b, 'PNG'), b.getvalue())[1])(io.BytesIO())
+    doc = fitz.open()
+    p = doc.new_page(width=288, height=432)
+    p.insert_image(fitz.Rect(41, 66, 74, 235), stream=png(im.rotate(90, expand=True)))
+    p.insert_image(fitz.Rect(23, 385, 202, 412), stream=png(im))
+    p.insert_image(fitz.Rect(150, 60, 270, 120), stream=png(Image.radial_gradient('L').resize((120, 60))))
+    return doc, text
+
+
+def runs(line):
+    out, n = [], 1
+    for a, b in zip(line, line[1:]):
+        if a == b:
+            n += 1
+        else:
+            out.append((a, n))
+            n = 1
+    return out
+
+
+def test_barcode_pictures_redrawn_on_whole_dots():
+    import zxingcpp
+    doc, text = barcode_page()
+    code128 = lambda img: sorted((b.text, b.orientation) for b in zxingcpp.read_barcodes(img)
+                                 if b.format == zxingcpp.BarcodeFormat.Code128)
+    from PIL import Image
+    pix = doc[0].get_pixmap(dpi=600, colorspace=fitz.csGRAY)
+    source = code128(Image.frombytes('L', (pix.width, pix.height), pix.samples))
+    im = printer.render(doc[0]).convert('L')
+    assert code128(im) == source and len(source) == 2  # same values, same reading direction
+    k = 203 / 72
+    # vertical: whole-dot modules of m dots, each bar shaved by 1 dot for heat bleed:
+    # bars are j*m - 1 dots and gaps j*m + 1
+    import math
+    col = [im.getpixel((int(57 * k), y)) for y in range(int(66 * k), int(235 * k))]
+    unshaved = [n + 1 if v == 0 else n - 1 for v, n in runs(col)[1:-1]]
+    m = math.gcd(*unshaved)
+    assert m >= 3 and len(unshaved) > 20
+    # horizontal: exact multiples of the module, no shave
+    row = [im.getpixel((x, int(398 * k))) for x in range(int(23 * k), int(202 * k))]
+    widths = {n for _, n in runs(row)[1:-1]}
+    m = min(widths)
+    assert m >= 3 and all(w % m == 0 for w in widths)
+
+
+def test_non_barcode_pictures_untouched(monkeypatch):
+    doc, _ = barcode_page()
+    page = doc[0]
+    k = 203 / 72
+    box = (int(150 * k), int(60 * k), int(270 * k), int(120 * k))
+    redrawn = printer.render(page).crop(box)
+    monkeypatch.setattr(printer, '_crisp_barcodes', lambda page, im: None)
+    assert list(redrawn.getdata()) == list(printer.render(page).crop(box).getdata())
