@@ -382,3 +382,36 @@ def test_low_res_full_page_picture_left_to_plain_render(monkeypatch):
     out = printer.render(p)
     monkeypatch.setattr(printer, '_label_picture', lambda page, im: None)
     assert out.tobytes() == printer.render(p).tobytes()
+
+
+def test_grey_full_page_picture_left_to_plain_render(monkeypatch):
+    """A sharp but greyscale scan keeps the normal render: grey-140 text must stay black."""
+    import io
+    from PIL import Image, ImageDraw
+    pic = Image.new('L', (1216, 1824), 255)
+    ImageDraw.Draw(pic).rectangle((200, 300, 1000, 700), fill=140)
+    b = io.BytesIO()
+    pic.save(b, 'PNG')
+    doc = fitz.open()
+    p = doc.new_page(width=288, height=432)
+    p.insert_image(p.rect, stream=b.getvalue())
+    out = printer.render(p)
+    assert out.crop((100, 120, 300, 220)).histogram()[0] > 0  # still printed black
+    monkeypatch.setattr(printer, '_label_picture', lambda page, im: None)
+    assert out.tobytes() == printer.render(p).tobytes()
+
+
+def test_huge_label_picture_not_rendered_natively(monkeypatch):
+    import io
+    from PIL import Image
+    b = io.BytesIO()
+    Image.new('1', (1216, 1824), 1).save(b, 'PNG')
+    doc = fitz.open()
+    p = doc.new_page(width=288, height=432)
+    p.insert_image(p.rect, stream=b.getvalue())
+    monkeypatch.setattr(printer, 'MAX_OVERSAMPLE', 1.3)  # 1216 px is ~1.5x the printer: over the cap
+    calls = []
+    real = printer._gray
+    monkeypatch.setattr(printer, '_gray', lambda page, scale=1: calls.append(scale) or real(page, scale))
+    printer.render(p)
+    assert calls == [1]  # only the normal 203 dpi render

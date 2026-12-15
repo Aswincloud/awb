@@ -20,6 +20,7 @@ import os, struct, urllib.request
 import fitz
 
 DPI = 203
+MAX_OVERSAMPLE = 4  # native-resolution label pictures up to 4x the printer's dots (~16M px for 4x6)
 URI = os.environ.get('PRINTER_URI', 'ipp://192.168.0.44:631/printers/helett')
 
 
@@ -69,10 +70,14 @@ def _label_picture(page, im):
         r = fitz.Rect(info['bbox']) & page.rect
         if r.is_empty or r.width * r.height < 0.8 * area:
             continue
+        if info.get('bpc') != 1:
+            continue  # only true black/white pictures; grey scans keep the normal (darker) cut
         full = fitz.Rect(info['bbox'])  # unclipped: a picture running off the page keeps its scale
         native = max(info['width'], info['height']) / max(full.width, full.height)  # picture px per pt
         if native <= DPI / 72 * 1.2:
             continue  # not sharper than the printer: nothing to gain
+        if native > DPI / 72 * MAX_OVERSAMPLE:
+            continue  # absurdly large picture: don't allocate a huge raster, keep the normal render
         # Snap so the page renders to whole picture pixels (bbox is often 431.99.. not 432 pt;
         # an off-by-one render size would resample every pixel).
         native = round(page.rect.width * native) / page.rect.width

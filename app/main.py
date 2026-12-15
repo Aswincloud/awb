@@ -145,9 +145,9 @@ def api_print(pdf: str = Form(...), invoices: bool = Form(True), labels: str = F
     meta = load(p.with_suffix('.json'), {})
     kinds = meta.get('kinds')
     if labels.strip():
-        if kinds is None:
+        groups = meta.get('groups')
+        if kinds is None or groups is None:  # no per-file grouping saved: don't guess
             raise HTTPException(409, 'This PDF was made before selective printing existed; convert it again')
-        groups = meta.get('groups') or label_groups(kinds)
         try:
             sel = {int(x) for x in labels.split(',') if x.strip()}
         except ValueError:
