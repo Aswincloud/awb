@@ -38,6 +38,7 @@ since the queue is raw and passes the Mac driver's TSPL straight through).
 
 First time the printer is connected: plug it in, load the labels, then on the Pi run
 `./pi-add-printer.sh`. Then hit Print on a small batch.
+Defaults are darkness 12, speed 2 (chosen on paper; speed 2 takes about twice as long per label as 4).
 If the output is upside down, set `TSPL_DIRECTION: 0`; too light or dark, `TSPL_DENSITY` (0-15);
 continuous (no-gap) roll, `TSPL_GAP: "0,0"`. Restart with `docker compose up -d`.
 

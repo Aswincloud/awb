@@ -7,8 +7,8 @@ and hands the bytes to CUPS over IPP (no printer driver anywhere).
 Env (all optional):
   PRINTER_URI    ipp://192.168.0.44:631/printers/helett
   TSPL_GAP       "3 mm,0 mm"   gap between die-cut labels ("0,0" for continuous)
-  TSPL_DENSITY   8             darkness 0-15
-  TSPL_SPEED     4             inches/s
+  TSPL_DENSITY   12            darkness 0-15 (12 + speed 2 picked on paper over the old 8 / 4)
+  TSPL_SPEED     2             inches/s; slower = darker, sharper strokes (about 2x print time of speed 4)
   TSPL_DIRECTION 1             1 or 0: flips the print 180° if labels come out upside down
   INVOICE_BOLD   1             invoice text weight: 0 = plain, 1 = slightly bolder (picked on paper), 2 = bold.
   (Amazon labels, one ~304 dpi picture, are downsampled by majority per dot instead; see _label_picture.)
@@ -226,8 +226,8 @@ def to_tspl(pdf_bytes, pages=None, bold_pages=()):
             f'GAP {os.environ.get("TSPL_GAP", "3 mm,0 mm")}\r\n'
             f'DIRECTION {os.environ.get("TSPL_DIRECTION", "1")},0\r\n'
             f'REFERENCE 0,0\r\n'
-            f'DENSITY {os.environ.get("TSPL_DENSITY", "8")}\r\n'
-            f'SPEED {os.environ.get("TSPL_SPEED", "4")}\r\n').encode()
+            f'DENSITY {os.environ.get("TSPL_DENSITY", "12")}\r\n'
+            f'SPEED {os.environ.get("TSPL_SPEED", "2")}\r\n').encode()
     out = [head]
     for i, page in enumerate(doc):
         if pages is not None and i not in pages:
