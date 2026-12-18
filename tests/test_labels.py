@@ -237,3 +237,40 @@ HDR = w(400, 100, 420, 110, 'Qty')
 ])
 def test_qty_near(words, y, qty):
     assert labels._qty_near(words, y) == qty
+
+
+def _ship_date_label(text):
+    """4x6 Amazon-style label picture with a 'Ship Date' line where the real label has it."""
+    import io
+    import fitz
+    from PIL import Image, ImageDraw, ImageFont
+    pic = Image.new('L', (1216, 1824), 255)
+    ImageDraw.Draw(pic).text((60, 700), text, fill=0, font=ImageFont.load_default(size=44))
+    b = io.BytesIO()
+    pic.save(b, 'PNG')
+    doc = fitz.open()
+    p = doc.new_page(width=288, height=432)
+    p.insert_image(p.rect, stream=b.getvalue())
+    return p
+
+
+needs_tesseract = pytest.mark.skipif(not __import__('shutil').which('tesseract'), reason='tesseract not installed')
+
+
+@needs_tesseract
+def test_amz_ship_date_read_from_label():
+    assert labels.amz_ship_date(_ship_date_label('Ship Date: 16/12/2026')) == '2026-12-16'
+
+
+@needs_tesseract
+def test_amz_ship_date_missing_or_invalid():
+    assert labels.amz_ship_date(_ship_date_label('Order Id: 408-2827526')) == ''
+    assert labels.amz_ship_date(_ship_date_label('Ship Date: 45/13/2026')) == ''
+
+
+def test_amz_ship_date_without_tesseract(monkeypatch):
+    import builtins
+    real = builtins.__import__
+    monkeypatch.setattr(builtins, '__import__',
+                        lambda n, *a, **k: (_ for _ in ()).throw(ImportError()) if n == 'pytesseract' else real(n, *a, **k))
+    assert labels.amz_ship_date(_ship_date_label('Ship Date: 16/12/2026')) == ''
