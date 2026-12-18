@@ -67,6 +67,34 @@ def _decode(page, clip, want=r'^\d{8,20}$'):
     return best[1] if best else ''
 
 
+SHIP_RE = re.compile(r'Ship\s*Date\s*[:;]?\s*(\d{1,2})\s*[/-]\s*(\d{1,2})\s*[/-]\s*(\d{4})', re.I)
+
+
+def amz_ship_date(page, clip=None):
+    """'YYYY-MM-DD' from the 'Ship Date: dd/mm/yyyy' line on an Amazon Easy Ship label
+    (the Easy Ship pickup date, which can be a day before the API's LatestShipDate). '' if not found."""
+    try:
+        import pytesseract
+    except ImportError:
+        return ''
+    pix = page.get_pixmap(clip=clip, dpi=200, colorspace=fitz.csGRAY)
+    img = Image.frombytes('L', (pix.width, pix.height), pix.samples)
+    if img.width > img.height:
+        img = img.rotate(90, expand=True)
+    for im in (img, img.rotate(180)):
+        w, h = im.size
+        crop = im.crop((0, int(h * 0.25), int(w * 0.6), int(h * 0.5)))
+        try:
+            m = SHIP_RE.search(pytesseract.image_to_string(crop, config='--psm 6'))
+        except Exception:
+            return ''
+        if m:
+            dd, mm, yy = (int(x) for x in m.groups())
+            if 1 <= dd <= 31 and 1 <= mm <= 12:
+                return f'{yy:04d}-{mm:02d}-{dd:02d}'
+    return ''
+
+
 def _qty_near(words, y, header_words=('Qty', 'QTY')):
     """Digit word under the Qty column header, on the row nearest to y."""
     hdr = [w for w in words if w[4] in header_words]
@@ -212,7 +240,8 @@ def convert(pdf_bytes):
             rect = max((r for i in imgs for r in page.get_image_rects(i[0])), key=lambda r: r.get_area())
             page4x6(pno, rect, rotate=90 if rect.width > rect.height else 0)
             stats['labels'] += 1
-            pending = {'awb': _decode(page, rect), 'channel': 'Amazon', 'cod': None, 'items': [], 'order': ''}
+            pending = {'awb': _decode(page, rect), 'channel': 'Amazon', 'cod': None, 'items': [], 'order': '',
+                       'ship_date': amz_ship_date(page, rect)}
             records.append(pending)
         elif kind == 'amz_inv':
             order, items = parse_amz_invoice(page)

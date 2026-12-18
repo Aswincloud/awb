@@ -73,9 +73,9 @@ def test_convert_writes_store_and_pdf(app):
     assert j['no_awb'] == 0
     assert j['missing_images'] == sorted(['SKU-PS5-SLIM-HEX-BLACK', 'PS5-DISC-STAND-WHITE', 'PS5-PRO-STAND-DPURPLE-01'])
     assert j['records'] == [
-        {'awb': synth.AMZ_AWB, 'order': synth.AMZ_ORDER, 'channel': 'Amazon', 'invoices': 1,
+        {'awb': synth.AMZ_AWB, 'order': synth.AMZ_ORDER, 'channel': 'Amazon', 'ship_date': '', 'invoices': 1,
          'items': ['2× Slim disk Hex stand · BLACK', '1× Disc stand · WHITE']},
-        {'awb': synth.FK_AWB, 'order': synth.FK_ORDER, 'channel': 'Flipkart', 'invoices': 1,
+        {'awb': synth.FK_AWB, 'order': synth.FK_ORDER, 'channel': 'Flipkart', 'ship_date': '', 'invoices': 1,
          'items': ['3× Pro stand · DARK PURPLE']}]
     pdf = app.DATA / j['pdf']
     assert j['pdf'].startswith('out/labels-4x6-') and pdf.read_bytes().startswith(b'%PDF')
