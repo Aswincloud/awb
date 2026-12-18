@@ -47,17 +47,17 @@ def test_tspl_header_defaults():
     data, n = printer.to_tspl(pdf_4x6())
     assert n == 1
     assert header(data) == ['SIZE 101.6 mm,152.4 mm', 'GAP 3 mm,0 mm', 'DIRECTION 1,0', 'REFERENCE 0,0',
-                            'DENSITY 8', 'SPEED 4']
+                            'DENSITY 12', 'SPEED 2']
 
 
 def test_tspl_header_env_overrides(monkeypatch):
     monkeypatch.setenv('TSPL_GAP', '0,0')
-    monkeypatch.setenv('TSPL_DENSITY', '12')
-    monkeypatch.setenv('TSPL_SPEED', '2')
+    monkeypatch.setenv('TSPL_DENSITY', '9')
+    monkeypatch.setenv('TSPL_SPEED', '3')
     monkeypatch.setenv('TSPL_DIRECTION', '0')
     data, _ = printer.to_tspl(pdf_4x6())
     assert header(data) == ['SIZE 101.6 mm,152.4 mm', 'GAP 0,0', 'DIRECTION 0,0', 'REFERENCE 0,0',
-                            'DENSITY 12', 'SPEED 2']
+                            'DENSITY 9', 'SPEED 3']
 
 
 def test_4x6_page_is_812x1218_dots():
