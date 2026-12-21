@@ -162,6 +162,58 @@ def test_converter_invoice_only_without_invoices_disabled(page, server):
     expect(page.locator('#pr')).to_have_text('No invoices for these orders')
 
 
+def test_converter_same_print_twice_asks_first(page, server):
+    page.goto(server.url + '/')
+    page.set_input_files('#f', files=[{'name': 'mixed.pdf', 'mimeType': 'application/pdf', 'buffer': synth.mixed_pdf()}])
+    page.click('#go')
+    pr, prs = page.locator('#pr'), page.locator('#prs')
+    sent = []
+    page.route('**/api/print', lambda r: (sent.append(r.request.post_data),
+                                          r.fulfill(json={'job': len(sent), 'pages': 4})))
+    pr.click()
+    expect(prs).to_contain_text('(job 1)')
+    expect(pr).to_have_text('🖨️ Print 2 labels + 2 invoices')
+    # misclick: same thing again -> asks, sends nothing
+    pr.click()
+    expect(pr).to_have_text('⚠️ Already printed. Tap again to print the same again')
+    expect(pr).to_have_class('pr again')
+    assert len(sent) == 1
+    # confirm -> prints
+    pr.click()
+    expect(prs).to_contain_text('(job 2)')
+    assert len(sent) == 2
+    # asking again, then a change cancels the prompt and the changed print goes straight out
+    pr.click()
+    expect(pr).to_have_class('pr again')
+    page.locator('.pick').nth(0).uncheck()
+    expect(pr).to_have_text('🖨️ Print 1 label + 1 invoice')
+    pr.click()
+    expect(prs).to_contain_text('(job 3)')
+    assert len(sent) == 3
+    # same as that one -> asks again
+    pr.click()
+    expect(pr).to_have_class('pr again')
+    page.get_by_text('Label only', exact=True).click()
+    pr.click()
+    expect(prs).to_contain_text('(job 4)')
+
+
+def test_converter_failed_print_is_not_a_repeat(page, server):
+    page.goto(server.url + '/')
+    page.set_input_files('#f', files=[{'name': 'mixed.pdf', 'mimeType': 'application/pdf', 'buffer': synth.mixed_pdf()}])
+    page.click('#go')
+    pr = page.locator('#pr')
+    page.route('**/api/print', lambda r: r.fulfill(status=502, json={'detail': 'Printer: offline'}))
+    pr.click()
+    expect(page.locator('#prs')).to_contain_text('Print failed: Printer: offline')
+    page.unroute('**/api/print')
+    sent = []
+    page.route('**/api/print', lambda r: (sent.append(1), r.fulfill(json={'job': 9, 'pages': 4})))
+    pr.click()  # retry after a failure prints straight away
+    expect(page.locator('#prs')).to_contain_text('(job 9)')
+    assert sent == [1]
+
+
 def test_converter_rejects_non_pdf(page, server):
     page.goto(server.url + '/')
     page.set_input_files('#f', files=[{'name': 'x.pdf', 'mimeType': 'application/pdf', 'buffer': b'not a pdf'}])
