@@ -15,6 +15,7 @@ ol.sel{list-style:none;padding:0}ol.sel li{display:flex;gap:10px;align-items:fle
 ol.sel input{width:22px;height:22px;flex:none;margin-top:1px}
 .all{font-size:14px;color:#6cf;background:none;border:0;width:auto;padding:4px 0;margin:8px 0 0}
 .pr{background:#0a3;width:100%;border:0;font-family:inherit}
+.pr.again{background:#c60}
 .what{display:flex;gap:6px;margin-top:12px}.what label{flex:1;display:flex;align-items:center;justify-content:center;text-align:center;padding:9px 4px;border:1px solid #444;border-radius:8px;font-size:14px;cursor:pointer;color:#bbb}
 .what input{position:absolute;opacity:0;pointer-events:none}.what label:has(input:checked){border-color:#0a3;background:#0a3;color:#fff;font-weight:600}
 .what label:has(input:focus-visible){outline:2px solid #6cf}
@@ -54,7 +55,12 @@ go.onclick=async()=>{go.disabled=true;go.textContent='Converting…';out.innerHT
   const what=()=>whats.find(w=>w.checked).value;
   const picks=[...document.querySelectorAll('.pick')],all=document.getElementById('all');
   const chosen=()=>picks.filter(c=>c.checked).map(c=>+c.value);let busy=false;
+  // Repeat guard: the exact same print as the last successful one needs a second tap.
+  const sig=()=>what()+'|'+chosen().join(',');let last=null,armed=null;
   const lab=()=>{const c=chosen(),every=c.length==picks.length;
+   if(armed&&armed!==sig())armed=null;
+   pr.classList.toggle('again',!!armed&&!busy);
+   if(armed&&!busy){pr.disabled=false;pr.textContent='⚠️ Already printed. Tap again to print the same again';return}
    const nl=every?s.labels:c.length,ni=every?s.invoices:c.reduce((a,i)=>a+j.records[i].invoices,0);
    const w=what(),lp=w!='invoices',ip=w!='labels';
    const n=(lp?nl+(every?s.other:0):0)+(ip?ni:0);
@@ -67,11 +73,13 @@ go.onclick=async()=>{go.disabled=true;go.textContent='Converting…';out.innerHT
   if(all)all.onclick=()=>{const t=chosen().length!=picks.length;picks.forEach(c=>c.checked=t);lab()};
   whats.forEach(w=>w.onchange=lab);lab();
   document.querySelectorAll('ol.sel label').forEach((l,i)=>l.onclick=()=>{picks[i].checked=!picks[i].checked;lab()});
-  pr.onclick=async()=>{busy=true;pr.disabled=true;prs.className='m';prs.textContent='Sending to printer…';
+  pr.onclick=async()=>{const key=sig();
+   if(key===last&&armed!==key){armed=key;lab();setTimeout(()=>{if(armed===key){armed=null;lab()}},8000);return}
+   armed=null;busy=true;lab();pr.disabled=true;prs.className='m';prs.textContent='Sending to printer…';
    const fd=new FormData(),w=what();fd.append('pdf',j.pdf);fd.append('invoices',w!='labels');fd.append('print_labels',w!='invoices');
    const c=chosen();if(c.length!=picks.length)fd.append('labels',c.join(','));
    try{const r=await fetch('api/print',{method:'POST',body:fd});const k=await r.json();if(!r.ok)throw new Error(k.detail||r.status);
-    prs.textContent=`Sent ${k.pages} page(s) to the printer (job ${k.job}). Tap again to reprint.`}
+    last=key;prs.textContent=`Sent ${k.pages} page(s) to the printer (job ${k.job}).`}
    catch(e){prs.className='err';prs.textContent='Print failed: '+e.message}
    busy=false;lab()};
  }catch(e){out.innerHTML=`<p class="err">Failed: ${esc(e.message)}</p>`}
