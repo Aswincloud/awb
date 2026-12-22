@@ -26,29 +26,14 @@ Two tools for packing Amazon / Flipkart orders, LAN + Tailscale only.
     docker compose up -d --build
 
 ## Printing
-The printer is on the Raspberry Pi's USB. CUPS there shares a raw queue `helett` with the LAN
-(`cupsctl --share-printers`, remote admin stays off; `IdleExitTimeout=0` so cupsd stays up
-and listening on :631 instead of exiting when idle). `PRINTER_URI` in `docker-compose.yml` points at it.
-`cupsd.conf` `<Location />` also has `Allow 100.64.0.0/10` so the tailnet can print (`@LOCAL` alone
-doesn't cover Tailscale); re-check it after any `cupsctl --share-printers` run, which rewrites that block.
-
-**⌘P from a Mac:** Printers & Scanners → Add → IP: `192.168.0.44` (or the Pi's tailnet IP),
-protocol IPP, queue `printers/helett`, driver: the Helett one installed on the Mac (not AirPrint/Generic,
-since the queue is raw and passes the Mac driver's TSPL straight through).
-
-First time the printer is connected: plug it in, load the labels, then on the Pi run
-`./pi-add-printer.sh`. Then hit Print on a small batch.
-Defaults are darkness 12, speed 2 (chosen on paper; speed 2 takes about twice as long per label as 4).
+The Helett printer is plugged into the TrueNAS host's USB. It is passed through to the
+`ubuntu` container (TrueNAS: Containers → ubuntu → Devices → USB, matched by vendor
+`353d` / product `1232`), shows up as `/dev/usb/lp0`, and is mapped into the `awb`
+container. awb renders each 4×6 page to 1-bit TSPL itself and writes the bytes straight
+to the device (`PRINTER_URI: file:///dev/usb/lp0`): no CUPS and no printer driver.
+A raw CUPS queue on another machine still works: set `PRINTER_URI` to `ipp://host:631/printers/<queue>`.
 If the output is upside down, set `TSPL_DIRECTION: 0`; too light or dark, `TSPL_DENSITY` (0-15);
 continuous (no-gap) roll, `TSPL_GAP: "0,0"`. Restart with `docker compose up -d`.
-
-Barcodes that arrive as small pictures (Flipkart's AWB barcodes) are decoded and redrawn with
-whole-dot modules before printing; the vertical one also gets bars 1 dot thinner to offset thermal
-heat bleed. Anything that doesn't decode and re-verify is printed as-is.
-
-The printer speaks TSPL (confirmed from Helett's own Linux driver, `aiyinex-printer-driver` 3.0.2,
-whose CUPS filter emits the same SIZE/GAP/DENSITY/BITMAP/PRINT commands; its defaults are also gap
-labels, density 8). That driver has an arm64 .deb and is a fallback only if raw TSPL ever misbehaves.
 
 ## Scan log
 Every Pack Check scan is POSTed to `/api/scan` and appended to `data/scans.jsonl` (awb, order, code, channel, sku, status packed|dup|cancelled|notfound, ts ms). Read with `GET /api/scans?since=<ms>`. On first load the scanner uploads its old localStorage scans once (backfill).

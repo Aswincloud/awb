@@ -1,3 +1,4 @@
+import os
 """app/printer.py: 4x6 PDF -> TSPL, and the IPP Print-Job sent to CUPS (fake server only)."""
 import socket
 import struct
@@ -141,7 +142,7 @@ def test_send_success_without_job_id(ipp):
 
 
 @pytest.mark.parametrize('status, msg', [
-    (0x0406, 'printer queue not found on the Pi'),
+    (0x0406, 'printer queue not found on the print server'),
     (0x0507, 'printer not accepting jobs'),
     (0x0400, 'IPP status 0x0400'),
 ])
@@ -156,7 +157,7 @@ def test_send_unreachable():
     s.bind(('127.0.0.1', 0))
     port = s.getsockname()[1]
     s.close()  # nothing listens here now
-    with pytest.raises(RuntimeError, match='cannot reach the print server on the Pi'):
+    with pytest.raises(RuntimeError, match='cannot reach the print server'):
         printer.send(b'x', uri=f'ipp://127.0.0.1:{port}/printers/helett')
 
 
@@ -415,3 +416,83 @@ def test_huge_label_picture_not_rendered_natively(monkeypatch):
     monkeypatch.setattr(printer, '_gray', lambda page, scale=1: calls.append(scale) or real(page, scale))
     printer.render(p)
     assert calls == [1]  # only the normal 203 dpi render
+
+
+# ---- direct USB device (printer plugged into this machine) ----
+
+@pytest.mark.parametrize('uri', ['file:///dev/usb/lp0', '/dev/usb/lp0'])
+def test_device_path_detection(uri):
+    assert printer._device_path(uri) == '/dev/usb/lp0'
+
+
+def test_device_path_not_for_ipp():
+    assert printer._device_path('ipp://192.168.0.44:631/printers/helett') is None
+
+
+def test_send_to_device_writes_raw_bytes(tmp_path):
+    dev = tmp_path / 'lp0'
+    dev.write_bytes(b'')
+    data = b'SIZE 101.6 mm,152.4 mm\r\n' + bytes(range(256)) * 50
+    assert printer.send(data, uri=f'file://{dev}') is None
+    assert dev.read_bytes() == data
+
+
+def test_send_to_missing_device(tmp_path):
+    with pytest.raises(RuntimeError, match='printer not connected'):
+        printer.send(b'x', uri=f"file://{tmp_path / 'nope'}")
+
+
+def test_send_to_device_without_permission(tmp_path):
+    dev = tmp_path / 'lp0'
+    dev.write_bytes(b'')
+    dev.chmod(0o400)
+    if os.access(dev, os.W_OK):
+        pytest.skip('running as root: permissions are not enforced')
+    with pytest.raises(RuntimeError, match='no permission'):
+        printer.send(b'x', uri=f'file://{dev}')
+
+
+@pytest.mark.parametrize('uri,path', [
+    ('file://localhost/dev/usb/lp0', '/dev/usb/lp0'),
+    ('file:///dev/usb/my%20printer', '/dev/usb/my printer'),
+])
+def test_device_path_parses_file_uris(uri, path):
+    assert printer._device_path(uri) == path
+
+
+@pytest.mark.parametrize('uri', ['file://otherhost/dev/usb/lp0', 'http://x/dev/usb/lp0', 'file://'])
+def test_device_path_rejects_other_uris(uri):
+    assert printer._device_path(uri) is None
+
+
+def test_send_to_device_that_stops_accepting(tmp_path):
+    # A printer out of labels stops taking data. Give up at the deadline AND stop
+    # writing: nothing more may arrive afterwards (a late print would duplicate labels).
+    fifo = tmp_path / 'stuck'
+    os.mkfifo(fifo)
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)  # a reader that never drains
+    try:
+        data = b'x' * (4 * 1024 * 1024)  # far more than the pipe buffer
+        with pytest.raises(RuntimeError, match=r'printer not responding.*partly printed label'):
+            printer._send_device(data, str(fifo), timeout=0.5)
+        got = 0
+        while True:
+            try:
+                chunk = os.read(reader, 1 << 16)
+            except BlockingIOError:
+                break
+            if not chunk:
+                break
+            got += len(chunk)
+        assert 0 < got < len(data)
+        import time as _t; _t.sleep(0.3)
+        assert os.read(reader, 1 << 16) == b''  # writer closed: nothing more is coming
+    finally:
+        os.close(reader)
+
+
+def test_send_to_fifo_without_reader_is_not_connected(tmp_path):
+    fifo = tmp_path / 'nobody'
+    os.mkfifo(fifo)
+    with pytest.raises(RuntimeError, match='printer not connected'):
+        printer._send_device(b'x', str(fifo), timeout=0.5)

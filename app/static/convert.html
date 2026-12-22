@@ -79,7 +79,7 @@ go.onclick=async()=>{go.disabled=true;go.textContent='Converting…';out.innerHT
    const fd=new FormData(),w=what();fd.append('pdf',j.pdf);fd.append('invoices',w!='labels');fd.append('print_labels',w!='invoices');
    const c=chosen();if(c.length!=picks.length)fd.append('labels',c.join(','));
    try{const r=await fetch('api/print',{method:'POST',body:fd});const k=await r.json();if(!r.ok)throw new Error(k.detail||r.status);
-    last=key;prs.textContent=`Sent ${k.pages} page(s) to the printer (job ${k.job}).`}
+    last=key;prs.textContent=`Sent ${k.pages} page(s) to the printer${k.job!=null?` (job ${k.job})`:''}.`}
    catch(e){prs.className='err';prs.textContent='Print failed: '+e.message}
    busy=false;lab()};
  }catch(e){out.innerHTML=`<p class="err">Failed: ${esc(e.message)}</p>`}

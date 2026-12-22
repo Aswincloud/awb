@@ -64,7 +64,7 @@ def test_converter_upload(page, server):
     assert r.status == 200 and r.headers['content-type'] == 'application/pdf' and r.body().startswith(b'%PDF')
     # printing goes nowhere in tests: the error is shown, not swallowed
     page.click('#pr')
-    expect(page.locator('#prs')).to_contain_text('Print failed: Printer: cannot reach the print server on the Pi',
+    expect(page.locator('#prs')).to_contain_text('Print failed: Printer: cannot reach the print server',
                                                   timeout=40000)
     # the labels are now in Pack Check
     page.goto(server.url + '/scan')
