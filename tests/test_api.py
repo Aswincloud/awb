@@ -403,3 +403,19 @@ def test_data_json_merges_enrich(app):
 def test_data_json_without_files(app):
     r = app.client.get('/data.json')
     assert r.status_code == 200 and r.json()['awb'] == {}
+
+
+def test_printer_status_unknown_without_bridge(app):
+    assert app.client.get('/api/printer').json() == {'ready': None, 'printing': False, 'message': ''}
+
+
+def test_printer_status_from_bridge(app, monkeypatch):
+    import printer
+    monkeypatch.setattr(printer, 'status', lambda: {'ready': False, 'printing': False, 'message': 'out of labels'})
+    assert app.client.get('/api/printer').json() == {'ready': False, 'printing': False, 'message': 'out of labels'}
+
+    def down():
+        raise RuntimeError('printer bridge not running')
+    monkeypatch.setattr(printer, 'status', down)
+    r = app.client.get('/api/printer')
+    assert r.status_code == 200 and r.json() == {'ready': False, 'printing': False, 'message': 'printer bridge not running'}

@@ -6,6 +6,8 @@ and hands the bytes to CUPS over IPP (no printer driver anywhere).
 
 Env (all optional):
   PRINTER_URI    where to send the job:
+                   unix:///run/awb-printer/print.sock: the root USB printer bridge (bridge/),
+                                        which owns the USB device; awb itself stays non-root
                    file:///dev/usb/lp0  (or /dev/usb/lp0): the printer's USB device,
                                         raw TSPL written directly (no CUPS needed)
                    ipp://host:631/printers/<queue>: a raw CUPS queue on another machine
@@ -19,7 +21,7 @@ Env (all optional):
                  which thermal heads print faint/broken. Labels are always plain (barcode bar
                  widths must not change).
 """
-import errno, os, select, struct, time, urllib.parse, urllib.request
+import errno, json, os, select, socket, struct, time, urllib.parse, urllib.request
 import fitz
 
 DPI = 203
@@ -300,10 +302,80 @@ def _send_device(data, path, timeout=DEVICE_TIMEOUT):
     return None  # a device has no job id
 
 
+BRIDGE_TIMEOUT = 45  # seconds; above the bridge's own 30 s job deadline (+ status check and lock wait)
+
+
+def _bridge_path(uri):
+    """The socket path for a unix:// URI (unix:///run/awb-printer/print.sock), else None."""
+    u = urllib.parse.urlparse(uri)
+    if u.scheme != 'unix' or u.netloc not in ('', 'localhost') or not u.path:
+        return None
+    return urllib.parse.unquote(u.path)
+
+
+def _bridge(path, request, data=b'', timeout=BRIDGE_TIMEOUT):
+    """One request to the USB printer bridge (bridge/printer_bridge.py): a JSON header line,
+    the payload, then one JSON reply line. Returns the reply; RuntimeError on any failure."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        try:
+            s.connect(path)
+        except (FileNotFoundError, ConnectionRefusedError):
+            raise RuntimeError('printer bridge not running')
+        except PermissionError:
+            raise RuntimeError(f'no permission to use the printer bridge socket ({path})')
+        except OSError as e:
+            raise RuntimeError(f'printer bridge not reachable ({e.strerror or e})')
+        try:
+            s.sendall(json.dumps(request).encode() + b'\n' + data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the bridge refused early (e.g. job too large): its reply is still waiting
+        except socket.timeout:
+            raise RuntimeError('printer bridge did not take the job in time; nothing was printed')
+        buf = b''
+        try:
+            while b'\n' not in buf:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+        except socket.timeout:
+            raise RuntimeError('printer bridge did not answer in time: check whether the labels'
+                               ' printed before printing again')
+        except OSError as e:
+            raise RuntimeError(f'printer bridge connection failed ({e.strerror or e})')
+    finally:
+        s.close()
+    try:
+        reply = json.loads(buf.split(b'\n', 1)[0])
+    except ValueError:
+        raise RuntimeError('printer bridge gave no answer (crashed?): check whether the labels'
+                           ' printed before printing again')
+    if not reply.get('ok'):
+        raise RuntimeError(reply.get('error') or 'printer bridge error')
+    return reply
+
+
+def status(uri=URI):
+    """Printer status from the USB bridge: {'ready', 'printing', 'message'}. None when the
+    printer is not behind the bridge (ipp://, file://): nothing to ask without printing.
+    Raises RuntimeError with a readable message (bridge down, printer not connected, ...)."""
+    path = _bridge_path(uri)
+    if path is None:
+        return None
+    r = _bridge(path, {'op': 'status'}, timeout=10)
+    return {'ready': bool(r.get('ready')), 'printing': bool(r.get('printing')), 'message': r.get('message', '')}
+
+
 def send(data, job_name='awb labels', uri=URI):
-    """Send raw TSPL to the printer: straight to its USB device for file:// or /dev
-    URIs, otherwise as an IPP Print-Job to a raw CUPS queue. Returns the IPP job id
-    (None for a device)."""
+    """Send raw TSPL to the printer: through the USB bridge for unix:// URIs, straight to
+    its USB device for file:// or /dev URIs, otherwise as an IPP Print-Job to a raw CUPS
+    queue. Returns the IPP job id (None for the bridge or a device)."""
+    bridge = _bridge_path(uri)
+    if bridge is not None:
+        _bridge(bridge, {'op': 'print', 'bytes': len(data)}, data)
+        return None
     path = _device_path(uri)
     if path is not None:
         return _send_device(data, path)

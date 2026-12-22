@@ -1,3 +1,4 @@
+import json
 import os
 """app/printer.py: 4x6 PDF -> TSPL, and the IPP Print-Job sent to CUPS (fake server only)."""
 import socket
@@ -496,3 +497,102 @@ def test_send_to_fifo_without_reader_is_not_connected(tmp_path):
     os.mkfifo(fifo)
     with pytest.raises(RuntimeError, match='printer not connected'):
         printer._send_device(b'x', str(fifo), timeout=0.5)
+
+
+# ---- USB printer bridge (unix:// socket) against a fake bridge ----
+
+@pytest.fixture
+def fake_bridge(tmp_path):
+    """A canned bridge on a Unix socket in tmp. Set .reply (bytes); requests land in .got."""
+    path = str(tmp_path / 'print.sock')
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(path)
+    srv.listen()
+    state = type('B', (), {'uri': f'unix://{path}', 'path': path, 'got': [],
+                           'reply': b'{"ok": true, "bytes": 0}\n', 'delay': 0})()
+
+    def serve():
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            with c:
+                buf = b''
+                while b'\n' not in buf:
+                    buf += c.recv(4096)
+                head, rest = buf.split(b'\n', 1)
+                req = json.loads(head)
+                while len(rest) < req.get('bytes', 0):
+                    rest += c.recv(1 << 16)
+                state.got.append((req, rest))
+                import time as _t
+                _t.sleep(state.delay)
+                try:
+                    c.sendall(state.reply)
+                except OSError:
+                    pass
+    threading.Thread(target=serve, daemon=True).start()
+    yield state
+    srv.close()
+
+
+def test_bridge_uri_detection():
+    assert printer._bridge_path('unix:///run/awb-printer/print.sock') == '/run/awb-printer/print.sock'
+    assert printer._bridge_path('ipp://192.168.0.44:631/printers/helett') is None
+    assert printer._bridge_path('file:///dev/usb/lp0') is None
+    assert printer._device_path('unix:///run/awb-printer/print.sock') is None
+
+
+def test_send_via_bridge(fake_bridge):
+    data = b'SIZE 101.6 mm\r\n' + bytes(range(256)) * 1000
+    assert printer.send(data, uri=fake_bridge.uri) is None
+    assert fake_bridge.got == [({'op': 'print', 'bytes': len(data)}, data)]
+
+
+def test_send_via_bridge_error_passthrough(fake_bridge):
+    fake_bridge.reply = b'{"ok": false, "error": "printer head is open; nothing was printed", "sent": 0}\n'
+    with pytest.raises(RuntimeError, match='^printer head is open; nothing was printed$'):
+        printer.send(b'x', uri=fake_bridge.uri)
+
+
+def test_bridge_status(fake_bridge):
+    fake_bridge.reply = b'{"ok": true, "ready": false, "printing": false, "code": 4, "message": "out of labels"}\n'
+    assert printer.status(fake_bridge.uri) == {'ready': False, 'printing': False, 'message': 'out of labels'}
+    assert fake_bridge.got == [({'op': 'status'}, b'')]
+    fake_bridge.reply = b'{"ok": false, "error": "printer not connected"}\n'
+    with pytest.raises(RuntimeError, match='^printer not connected$'):
+        printer.status(fake_bridge.uri)
+
+
+def test_status_unknown_without_bridge():
+    assert printer.status('ipp://127.0.0.1:9/printers/none') is None
+    assert printer.status('file:///dev/usb/lp0') is None
+
+
+def test_bridge_not_running(tmp_path):
+    with pytest.raises(RuntimeError, match='^printer bridge not running$'):
+        printer.send(b'x', uri=f"unix://{tmp_path / 'nope.sock'}")
+    stale = tmp_path / 'stale.sock'  # socket file left behind by a dead bridge
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(str(stale))
+    s.close()
+    with pytest.raises(RuntimeError, match='^printer bridge not running$'):
+        printer.status(f'unix://{stale}')
+
+
+def test_bridge_no_answer(fake_bridge):
+    fake_bridge.reply = b''  # bridge died mid-job
+    with pytest.raises(RuntimeError, match='gave no answer.*check whether the labels printed'):
+        printer.send(b'x', uri=fake_bridge.uri)
+
+
+def test_bridge_answer_timeout(fake_bridge, monkeypatch):
+    fake_bridge.delay = 1
+    with pytest.raises(RuntimeError, match='did not answer in time'):
+        printer._bridge(fake_bridge.path, {'op': 'print', 'bytes': 1}, b'x', timeout=0.2)
+
+
+def test_bridge_timeout_above_bridge_deadline():
+    import printer_bridge
+    assert printer.BRIDGE_TIMEOUT > printer_bridge.DEADLINE + printer_bridge.LOCK_WAIT + 2 * printer_bridge.STATUS_TIMEOUT
