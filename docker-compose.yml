@@ -8,40 +8,14 @@ services:
       - "127.0.0.1:8097:8000"
     volumes:
       - ./data:/data
-      - printer-sock:/run/awb-printer
+      # The printer bridge runs on the TrueNAS host (bridge/truenas-app.yaml); its socket is on
+      # the folder the host shares into this container. Same uids on both sides.
+      - /mnt/DATA/awb-printer:/run/awb-printer
     environment:
-      # Print jobs go to the root USB printer bridge below over a Unix socket (see README, Printing).
+      # Print jobs go to the USB printer bridge over a Unix socket (see README, Printing).
       # A raw CUPS queue elsewhere still works: ipp://host:631/printers/<queue>
       PRINTER_URI: unix:///run/awb-printer/print.sock
-    depends_on:
-      - printer-bridge
 
-  # The only root container and the only one that touches USB. No network at all: it talks to
-  # awb only through the Unix socket on the shared printer-sock volume (root:1002, mode 0660).
-  printer-bridge:
-    build: ./bridge
-    container_name: awb-printer-bridge
-    restart: unless-stopped
-    network_mode: none
-    read_only: true
-    security_opt:
-      - no-new-privileges:true
-    volumes:
-      # The whole usbfs tree, not one /dev/bus/usb/<bus>/<addr> node: the address changes on
-      # every replug and the bridge finds the printer by vendor/product id per job.
-      - /dev/bus/usb:/dev/bus/usb
-      - printer-sock:/run/awb-printer
-    device_cgroup_rules:
-      - 'c 189:* rwm'   # USB device nodes (major 189), whatever their minor after a replug
-    environment:
-      BRIDGE_SOCKET: /run/awb-printer/print.sock
-      BRIDGE_SOCKET_GID: "1002"   # awb's group
-      PRINTER_VID: "0x353d"       # Helett H30C Lite
-      PRINTER_PID: "0x1232"
-    stop_grace_period: 40s  # lets a job already on the printer finish (30 s deadline)
-
-volumes:
-  printer-sock:
 
 networks:
   default:

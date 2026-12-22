@@ -27,41 +27,29 @@ Two tools for packing Amazon / Flipkart orders, LAN + Tailscale only.
     docker compose up -d --build
 
 ## Printing
-awb renders each 4×6 page to 1-bit TSPL itself (no CUPS, no printer driver) and hands the bytes
-to a small root **USB printer bridge** sidecar, which writes them to the Helett over USB:
+The Helett H30C Lite is plugged into the **TrueNAS host's** USB. A small root-only bridge
+(`bridge/printer_bridge.py`) runs **on the host** as the TrueNAS custom app
+`awb-printer-bridge` (`bridge/truenas-app.yaml`):
 
-    TrueNAS host USB ──passthrough──▶ ubuntu LXC: raw usbfs node /dev/bus/usb/<bus>/<addr>
-        ──bind mount──▶ printer-bridge container (root, libusb, no network)
-        ◀──Unix socket /run/awb-printer/print.sock (root:1002, 0660)── awb container (uid 1002)
+- It mounts the host's `/dev/bus/usb` tree and finds the printer by vendor/product id
+  (`353d:1232`) for every job, so switching the printer off and on just works. It used to run
+  next to awb with the USB device passed through to the `ubuntu` container, but TrueNAS can't
+  re-attach USB to a running container, so every printer power cycle lost the printer.
+- It has no network. Its Unix socket is at `/mnt/DATA/data/awb-printer/print.sock`
+  (`root:1002`, mode 0660). The host already shares that folder into the `ubuntu` container as
+  `/mnt/DATA/awb-printer`, with the same uids, and awb mounts it at `/run/awb-printer`.
+- Before printing it asks the printer for its status (TSPL `<ESC>!?`) and refuses with a clear
+  message when it is out of labels, the head is open, the paper is jammed or the printer is
+  paused. Writes have a 30 s deadline: on timeout it stops, so a printer that recovers later
+  can't print a job that was already reported as failed.
+- awb stays non-root (uid 1002) and only renders TSPL; `GET /api/printer` shows the status.
 
-* **TrueNAS → LXC**: the printer is passed through to the `ubuntu` container (TrueNAS: Containers →
-  ubuntu → Devices → USB, matched by vendor `353d` / product `1232`). In the LXC it is only a raw
-  usbfs node, root-only (0700), renumbered on every replug; there is no udev and no `usblp`
-  driver, so no `/dev/usb/lp0`.
-* **printer-bridge** (`bridge/`): bind-mounts the whole `/dev/bus/usb` tree (with a device cgroup
-  rule for USB major 189) so replugs keep working, and finds the printer by vendor/product id on
-  every job. Per job it claims interface 0, first asks the printer's status (`<ESC>!?`) and
-  refuses with a readable reason (out of labels, head open, paper jam, paused, …) without sending
-  anything, then writes the job against one 30 s deadline. At the deadline it stops at once, so a
-  printer that recovers later never prints a job already reported as failed (a retry would
-  duplicate labels); the error says how many bytes went out when a label may be partly printed.
-  One job at a time; each one runs in a short-lived worker process so libusb rescans the bus.
-* **awb** stays non-root (`user: "1002:1002"`) and uses `PRINTER_URI: unix:///run/awb-printer/print.sock`.
-  `GET /api/printer` shows the bridge's status next to the Print button.
+**Updating the bridge**: build `bridge/`, load the image on the host, then bump the tag in
+`bridge/truenas-app.yaml` and the app (see the comments in that file).
 
-Why the split: least privilege. Opening the usbfs node needs root, but awb parses PDFs uploaded
-from the web. So only the bridge, a few hundred lines that never parse a PDF and have no network,
-runs as root and touches USB; everything that handles uploads stays unprivileged.
-
-Bridge protocol (one job per connection): a JSON line `{"op":"print","bytes":N}` followed by N raw
-bytes, or `{"op":"status"}`; the reply is one JSON line (`{"ok":true,...}` or
-`{"ok":false,"error":"..."}`). Jobs are capped at 64 MB. Logs are one line per job (size, result,
-duration), never label contents: `docker compose logs printer-bridge`.
-
-Other targets still work: `PRINTER_URI: ipp://host:631/printers/<queue>` for a raw CUPS queue on
-another machine, or `file:///dev/usb/lp0` for a printer that has a writable `usblp` device.
-If the output is upside down, set `TSPL_DIRECTION: 0`; too light or dark, `TSPL_DENSITY` (0-15);
-continuous (no-gap) roll, `TSPL_GAP: "0,0"`. Restart with `docker compose up -d`.
+Print settings are defaults in `app/printer.py` (darkness 12, speed 2, direction 1, gap 3 mm);
+override them with `TSPL_DENSITY`, `TSPL_SPEED`, `TSPL_DIRECTION` or `TSPL_GAP` under `awb` in
+`docker-compose.yml`, then `docker compose up -d`.
 
 ## Scan log
 Every Pack Check scan is POSTed to `/api/scan` and appended to `data/scans.jsonl` (awb, order, code, channel, sku, status packed|dup|cancelled|notfound, ts ms). Read with `GET /api/scans?since=<ms>`. On first load the scanner uploads its old localStorage scans once (backfill).
