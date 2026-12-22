@@ -176,6 +176,18 @@ def api_print(pdf: str = Form(...), invoices: bool = Form(True), labels: str = F
     return {'job': job, 'pages': pages}
 
 
+@app.get('/api/printer')
+def api_printer():
+    """Printer state for the converter page, from the USB bridge. ready=None when the printer
+    is not behind the bridge (ipp:// or file:// PRINTER_URI): nothing is known before printing."""
+    import printer
+    try:
+        st = printer.status()
+    except RuntimeError as e:
+        return {'ready': False, 'printing': False, 'message': str(e)}
+    return st or {'ready': None, 'printing': False, 'message': ''}
+
+
 @app.get('/out/{name}')
 def out_pdf(name: str):
     p = out_file(name, '*.pdf')

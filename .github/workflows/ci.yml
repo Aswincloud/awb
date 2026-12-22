@@ -68,3 +68,24 @@ jobs:
           [ -n "$ok" ] || { docker logs awb-ci; exit 1; }
           curl -fsS http://127.0.0.1:8000/scan | grep -q 'Pack Check'
           docker rm -f awb-ci
+      - name: Compose file is valid
+        run: docker compose config -q
+      - name: Build USB printer bridge image (no push)
+        run: docker build -t awb-bridge:ci bridge/
+      - name: Bridge smoke test (no USB device in CI)
+        run: |
+          docker run --rm --network none awb-bridge:ci python -c "import usb.backend.libusb1 as b; assert b.get_backend(), 'libusb not found'"
+          docker run -d --name awb-bridge-ci --network none --read-only -v awb-bridge-ci:/run/awb-printer awb-bridge:ci
+          for i in $(seq 30); do docker exec awb-bridge-ci test -S /run/awb-printer/print.sock && break; sleep 1; done
+          [ "$(docker exec awb-bridge-ci stat -c '%a %u %g' /run/awb-printer/print.sock)" = "660 0 1002" ]
+          docker run --rm --network none --user 1002:1002 -v awb-bridge-ci:/run/awb-printer awb-bridge:ci python -c "
+          import json, socket
+          def ask(raw):
+              s = socket.socket(socket.AF_UNIX); s.settimeout(30); s.connect('/run/awb-printer/print.sock')
+              s.sendall(raw); s.shutdown(socket.SHUT_WR); r = json.loads(s.makefile('rb').readline()); s.close(); return r
+          r = ask(b'{\"op\":\"status\"}\n'); print(r); assert r == {'ok': False, 'error': 'printer not connected', 'sent': 0}, r
+          r = ask(b'{\"op\":\"print\",\"bytes\":3}\nabc'); print(r); assert r['error'] == 'printer not connected', r
+          r = ask(b'nonsense\n'); print(r); assert 'malformed' in r['error'], r
+          "
+          docker logs awb-bridge-ci
+          docker rm -f awb-bridge-ci

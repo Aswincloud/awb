@@ -310,3 +310,24 @@ def test_scan_escapes_parsed_text(page, server):
     expect(page.locator('#res img')).to_have_count(0)
     page.wait_for_timeout(300)
     assert page.evaluate('window.__xss') is None
+
+
+def test_converter_shows_printer_status(page, server):
+    page.route('**/api/printer', lambda r: r.fulfill(json={'ready': False, 'printing': False,
+                                                            'message': f'out of labels {XSS}'}))
+    page.goto(server.url + '/')
+    page.set_input_files('#f', files=[{'name': 'mixed.pdf', 'mimeType': 'application/pdf', 'buffer': synth.mixed_pdf()}])
+    page.click('#go')
+    pst = page.locator('#pst')
+    expect(pst).to_have_text(f'Printer: out of labels {XSS}')  # text only, never markup
+    expect(pst).to_have_class('warn')
+    expect(page.locator('#out img')).to_have_count(0)
+    expect(page.locator('#pr')).to_be_enabled()  # status is advisory: Print still works
+
+
+def test_converter_hides_unknown_printer_status(page, server):
+    page.goto(server.url + '/')  # PRINTER_URI is ipp:// here: no status to show
+    page.set_input_files('#f', files=[{'name': 'mixed.pdf', 'mimeType': 'application/pdf', 'buffer': synth.mixed_pdf()}])
+    page.click('#go')
+    expect(page.locator('#pr')).to_be_enabled()
+    expect(page.locator('#pst')).to_be_hidden()

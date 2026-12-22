@@ -42,7 +42,7 @@ go.onclick=async()=>{go.disabled=true;go.textContent='Converting…';out.innerHT
  try{const r=await fetch('api/convert',{method:'POST',body:fd});const j=await r.json();
   if(!r.ok)throw new Error(j.detail||r.status);
   const s=j.stats,pl=(n,w)=>`${n} ${w}${n==1?'':'s'}`;
-  let h=`<div class="what" role="radiogroup" aria-label="What to print"><label><input type="radio" name="what" id="w-both" value="both" checked>Label + invoice</label><label><input type="radio" name="what" id="w-labels" value="labels">Label only</label><label><input type="radio" name="what" id="w-invoices" value="invoices">Invoice only</label></div><button class="pr" id="pr"></button><p id="prs" class="m"></p>`;
+  let h=`<div class="what" role="radiogroup" aria-label="What to print"><label><input type="radio" name="what" id="w-both" value="both" checked>Label + invoice</label><label><input type="radio" name="what" id="w-labels" value="labels">Label only</label><label><input type="radio" name="what" id="w-invoices" value="invoices">Invoice only</label></div><button class="pr" id="pr"></button><p id="prs" class="m"></p><p id="pst" class="m" hidden></p>`;
   h+=`<a class="open" href="${j.pdf}" target="_blank">📄 Open the 4×6 PDF</a>`;
   h+=`<p class="m">Each label is followed by its invoice. If printing from the PDF instead: 100% / actual size, 4×6 in (100×150 mm).</p>`;
   if(s.other)h+=`<p class="warn">${s.other} page(s) were not recognised as a label and were fitted whole onto 4×6. Check them.</p>`;
@@ -72,6 +72,11 @@ go.onclick=async()=>{go.disabled=true;go.textContent='Converting…';out.innerHT
   picks.forEach(c=>c.onchange=lab);
   if(all)all.onclick=()=>{const t=chosen().length!=picks.length;picks.forEach(c=>c.checked=t);lab()};
   whats.forEach(w=>w.onchange=lab);lab();
+  // Printer state from the USB bridge (out of labels, head open, ...); hidden when unknown.
+  const pst=document.getElementById('pst'),pstat=async()=>{try{const r=await fetch('api/printer');const k=await r.json();
+   if(!r.ok||k.ready==null){pst.hidden=true;return}
+   pst.hidden=false;pst.className=k.ready?'m':'warn';pst.textContent='Printer: '+(k.message||(k.ready?'ready':'not ready'))}
+   catch(e){pst.hidden=true}};pstat();
   document.querySelectorAll('ol.sel label').forEach((l,i)=>l.onclick=()=>{picks[i].checked=!picks[i].checked;lab()});
   pr.onclick=async()=>{const key=sig();
    if(key===last&&armed!==key){armed=key;lab();setTimeout(()=>{if(armed===key){armed=null;lab()}},8000);return}
@@ -81,7 +86,7 @@ go.onclick=async()=>{go.disabled=true;go.textContent='Converting…';out.innerHT
    try{const r=await fetch('api/print',{method:'POST',body:fd});const k=await r.json();if(!r.ok)throw new Error(k.detail||r.status);
     last=key;prs.textContent=`Sent ${k.pages} page(s) to the printer${k.job!=null?` (job ${k.job})`:''}.`}
    catch(e){prs.className='err';prs.textContent='Print failed: '+e.message}
-   busy=false;lab()};
+   busy=false;lab();pstat()};
  }catch(e){out.innerHTML=`<p class="err">Failed: ${esc(e.message)}</p>`}
  go.disabled=false;go.textContent='Convert'};
 </script></body></html>
