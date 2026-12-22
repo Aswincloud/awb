@@ -1,0 +1,33 @@
+# TrueNAS custom app "awb-printer-bridge" (runs on the TrueNAS HOST, not in the ubuntu
+# container). The printer is plugged into the host; a USB device passed through to the
+# container is lost on every printer power cycle, because TrueNAS can't re-attach USB to a
+# running container. On the host the usbfs tree updates by itself, and the bridge finds the
+# printer by vendor/product id per job.
+#
+# Its socket lives on /mnt/DATA/data/awb-printer (root:1002, mode 2770), which the ubuntu
+# container sees as /mnt/DATA/awb-printer with the same uids, and awb mounts it.
+#
+# Image: built from bridge/ and loaded onto the host, e.g. from the ubuntu container:
+#   docker build -t awb-printer-bridge:<sha> bridge/ &&
+#   docker save awb-printer-bridge:<sha> | ssh <truenas> 'sudo docker load'
+# then update the image tag here and in the app (Apps > awb-printer-bridge > Edit).
+services:
+  bridge:
+    image: awb-printer-bridge:b301ac8
+    pull_policy: never
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb
+      - /mnt/DATA/data/awb-printer:/run/awb-printer
+    device_cgroup_rules:
+      - "c 189:* rwm"   # USB device nodes, whatever their minor after a replug
+    environment:
+      BRIDGE_SOCKET: /run/awb-printer/print.sock
+      BRIDGE_SOCKET_GID: "1002"   # awb's group
+      PRINTER_VID: "0x353d"       # Helett H30C Lite
+      PRINTER_PID: "0x1232"
+    stop_grace_period: 40s  # lets a job already on the printer finish (30 s deadline)

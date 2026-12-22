@@ -1,0 +1,19 @@
+services:
+  awb:
+    build: .
+    container_name: awb
+    restart: unless-stopped
+    user: "1002:1002"   # aswin, owns ./data
+    ports:
+      - "127.0.0.1:8097:8000"
+    volumes:
+      - ./data:/data
+    environment:
+      # Raw CUPS queue on the Raspberry Pi the thermal printer is plugged into (see app/printer.py)
+      PRINTER_URI: ipp://192.168.0.44:631/printers/helett
+
+networks:
+  default:
+    # Docker on this host cannot start containers on an IPv6-disabled network
+    # ("failed to disable IPv6 on container's interface eth0"); same as ~/litellm.
+    enable_ipv6: true
