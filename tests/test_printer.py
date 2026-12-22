@@ -1,3 +1,4 @@
+import os
 """app/printer.py: 4x6 PDF -> TSPL, and the IPP Print-Job sent to CUPS (fake server only)."""
 import socket
 import struct
@@ -141,7 +142,7 @@ def test_send_success_without_job_id(ipp):
 
 
 @pytest.mark.parametrize('status, msg', [
-    (0x0406, 'printer queue not found on the Pi'),
+    (0x0406, 'printer queue not found on the print server'),
     (0x0507, 'printer not accepting jobs'),
     (0x0400, 'IPP status 0x0400'),
 ])
@@ -156,7 +157,7 @@ def test_send_unreachable():
     s.bind(('127.0.0.1', 0))
     port = s.getsockname()[1]
     s.close()  # nothing listens here now
-    with pytest.raises(RuntimeError, match='cannot reach the print server on the Pi'):
+    with pytest.raises(RuntimeError, match='cannot reach the print server'):
         printer.send(b'x', uri=f'ipp://127.0.0.1:{port}/printers/helett')
 
 
@@ -415,3 +416,45 @@ def test_huge_label_picture_not_rendered_natively(monkeypatch):
     monkeypatch.setattr(printer, '_gray', lambda page, scale=1: calls.append(scale) or real(page, scale))
     printer.render(p)
     assert calls == [1]  # only the normal 203 dpi render
+
+
+# ---- direct USB device (printer plugged into this machine) ----
+
+@pytest.mark.parametrize('uri', ['file:///dev/usb/lp0', '/dev/usb/lp0'])
+def test_device_path_detection(uri):
+    assert printer._device_path(uri) == '/dev/usb/lp0'
+
+
+def test_device_path_not_for_ipp():
+    assert printer._device_path('ipp://192.168.0.44:631/printers/helett') is None
+
+
+def test_send_to_device_writes_raw_bytes(tmp_path):
+    dev = tmp_path / 'lp0'
+    dev.write_bytes(b'')
+    data = b'SIZE 101.6 mm,152.4 mm\r\n' + bytes(range(256)) * 50
+    assert printer.send(data, uri=f'file://{dev}') is None
+    assert dev.read_bytes() == data
+
+
+def test_send_to_missing_device(tmp_path):
+    with pytest.raises(RuntimeError, match='printer not connected'):
+        printer.send(b'x', uri=f"file://{tmp_path / 'nope'}")
+
+
+def test_send_to_device_without_permission(tmp_path):
+    dev = tmp_path / 'lp0'
+    dev.write_bytes(b'')
+    dev.chmod(0o400)
+    if os.access(dev, os.W_OK):
+        pytest.skip('running as root: permissions are not enforced')
+    with pytest.raises(RuntimeError, match='no permission'):
+        printer.send(b'x', uri=f'file://{dev}')
+
+
+def test_send_to_device_that_blocks(tmp_path, monkeypatch):
+    # A printer out of labels can block a write forever: give up with a clear message.
+    fifo = tmp_path / 'stuck'
+    os.mkfifo(fifo)  # opening a FIFO for writing blocks until a reader appears
+    with pytest.raises(RuntimeError, match='printer not responding'):
+        printer._send_device(b'x', str(fifo), timeout=0.5)

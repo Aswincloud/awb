@@ -5,7 +5,10 @@ so this module renders each page to 1-bit at 203 dpi itself, wraps it in TSPL
 and hands the bytes to CUPS over IPP (no printer driver anywhere).
 
 Env (all optional):
-  PRINTER_URI    ipp://192.168.0.44:631/printers/helett
+  PRINTER_URI    where to send the job:
+                   file:///dev/usb/lp0  (or /dev/usb/lp0): the printer's USB device,
+                                        raw TSPL written directly (no CUPS needed)
+                   ipp://host:631/printers/<queue>: a raw CUPS queue on another machine
   TSPL_GAP       "3 mm,0 mm"   gap between die-cut labels ("0,0" for continuous)
   TSPL_DENSITY   12            darkness 0-15 (12 + speed 2 picked on paper over the old 8 / 4)
   TSPL_SPEED     2             inches/s; slower = darker, sharper strokes (about 2x print time of speed 4)
@@ -16,7 +19,7 @@ Env (all optional):
                  which thermal heads print faint/broken. Labels are always plain (barcode bar
                  widths must not change).
 """
-import os, struct, urllib.request
+import os, struct, threading, urllib.request
 import fitz
 
 DPI = 203
@@ -242,8 +245,56 @@ def _attr(tag, name, value):
     return struct.pack('>BH', tag, len(n)) + n + struct.pack('>H', len(v)) + v
 
 
+DEVICE_TIMEOUT = 30  # seconds; a printer out of paper or switched off can block a USB write
+
+
+def _device_path(uri):
+    """The device file for a file:// URI or a bare /dev path, else None."""
+    if uri.startswith('file://'):
+        return uri[len('file://'):]
+    if uri.startswith('/dev/'):
+        return uri
+    return None
+
+
+def _send_device(data, path, timeout=DEVICE_TIMEOUT):
+    """Write raw TSPL to the printer's device file (e.g. /dev/usb/lp0)."""
+    result = {}
+
+    def write():
+        try:
+            fd = os.open(path, os.O_WRONLY)
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
+            finally:
+                os.close(fd)
+            result['ok'] = True
+        except FileNotFoundError:
+            result['err'] = f'printer not connected ({path} does not exist)'
+        except PermissionError:
+            result['err'] = f'no permission to write to the printer ({path})'
+        except OSError as e:
+            result['err'] = f'printer error ({e.strerror or e})'
+
+    t = threading.Thread(target=write, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        raise RuntimeError('printer not responding (out of labels, lid open or switched off?)')
+    if 'err' in result:
+        raise RuntimeError(result['err'])
+    return None  # a device has no job id
+
+
 def send(data, job_name='awb labels', uri=URI):
-    """IPP Print-Job of raw bytes to CUPS. Returns the job id."""
+    """Send raw TSPL to the printer: straight to its USB device for file:// or /dev
+    URIs, otherwise as an IPP Print-Job to a raw CUPS queue. Returns the IPP job id
+    (None for a device)."""
+    path = _device_path(uri)
+    if path is not None:
+        return _send_device(data, path)
     req = (struct.pack('>HHI', 0x0200, 0x0002, 1) + b'\x01'
            + _attr(0x47, 'attributes-charset', 'utf-8')
            + _attr(0x48, 'attributes-natural-language', 'en')
@@ -257,10 +308,10 @@ def send(data, job_name='awb labels', uri=URI):
         r = urllib.request.urlopen(urllib.request.Request(
             http, req, {'Content-Type': 'application/ipp'}), timeout=30).read()
     except OSError as e:
-        raise RuntimeError(f'cannot reach the print server on the Pi ({getattr(e, "reason", e)})')
+        raise RuntimeError(f'cannot reach the print server ({getattr(e, "reason", e)})')
     status = struct.unpack('>H', r[2:4])[0]
     if status >= 0x0100:
-        msg = {0x0406: 'printer queue not found on the Pi (not set up yet?)',
+        msg = {0x0406: 'printer queue not found on the print server (not set up yet?)',
                0x0507: 'printer not accepting jobs'}.get(status, f'IPP status 0x{status:04x}')
         raise RuntimeError(msg)
     i = r.find(b'job-id')
