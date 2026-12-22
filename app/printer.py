@@ -19,7 +19,7 @@ Env (all optional):
                  which thermal heads print faint/broken. Labels are always plain (barcode bar
                  widths must not change).
 """
-import os, struct, threading, urllib.request
+import errno, os, select, struct, time, urllib.parse, urllib.request
 import fitz
 
 DPI = 203
@@ -245,46 +245,58 @@ def _attr(tag, name, value):
     return struct.pack('>BH', tag, len(n)) + n + struct.pack('>H', len(v)) + v
 
 
-DEVICE_TIMEOUT = 30  # seconds; a printer out of paper or switched off can block a USB write
+DEVICE_TIMEOUT = 30  # seconds; a printer out of labels or switched off stops accepting data
 
 
 def _device_path(uri):
-    """The device file for a file:// URI or a bare /dev path, else None."""
-    if uri.startswith('file://'):
-        return uri[len('file://'):]
+    """The device file for a file:// URI (file:///dev/usb/lp0 or file://localhost/...)
+    or a bare /dev path; None for anything else (e.g. ipp://)."""
     if uri.startswith('/dev/'):
         return uri
-    return None
+    u = urllib.parse.urlparse(uri)
+    if u.scheme != 'file' or u.netloc not in ('', 'localhost') or not u.path:
+        return None
+    return urllib.parse.unquote(u.path)
 
 
 def _send_device(data, path, timeout=DEVICE_TIMEOUT):
-    """Write raw TSPL to the printer's device file (e.g. /dev/usb/lp0)."""
-    result = {}
+    """Write raw TSPL to the printer's device file (e.g. /dev/usb/lp0).
 
-    def write():
-        try:
-            fd = os.open(path, os.O_WRONLY)
+    Non-blocking writes against one deadline: when it passes, the device is closed
+    and nothing more is sent, so a printer that recovers later cannot print a job
+    that was already reported as failed (which would duplicate labels on a retry)."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise RuntimeError(f'printer not connected ({path} does not exist)')
+    except PermissionError:
+        raise RuntimeError(f'no permission to write to the printer ({path})')
+    except OSError as e:
+        if e.errno in (errno.ENXIO, errno.ENODEV):
+            raise RuntimeError(f'printer not connected ({path})')
+        raise RuntimeError(f'printer error ({e.strerror or e})')
+    deadline = time.monotonic() + timeout
+    view, sent = memoryview(data), 0
+    try:
+        poller = select.poll()
+        poller.register(fd, select.POLLOUT)
+        while view:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                partly = (f' after {sent} of {len(data)} bytes: check for a partly printed label'
+                          ' before printing again') if sent else ''
+                raise RuntimeError(f'printer not responding (out of labels, lid open or switched off?){partly}')
+            if not poller.poll(max(1, int(left * 1000))):
+                continue
             try:
-                view = memoryview(data)
-                while view:
-                    view = view[os.write(fd, view):]
-            finally:
-                os.close(fd)
-            result['ok'] = True
-        except FileNotFoundError:
-            result['err'] = f'printer not connected ({path} does not exist)'
-        except PermissionError:
-            result['err'] = f'no permission to write to the printer ({path})'
-        except OSError as e:
-            result['err'] = f'printer error ({e.strerror or e})'
-
-    t = threading.Thread(target=write, daemon=True)
-    t.start()
-    t.join(timeout)
-    if t.is_alive():
-        raise RuntimeError('printer not responding (out of labels, lid open or switched off?)')
-    if 'err' in result:
-        raise RuntimeError(result['err'])
+                n = os.write(fd, view)
+            except BlockingIOError:
+                continue
+            except OSError as e:
+                raise RuntimeError(f'printer error ({e.strerror or e})')
+            view, sent = view[n:], sent + n
+    finally:
+        os.close(fd)
     return None  # a device has no job id
 
 

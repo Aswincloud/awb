@@ -452,9 +452,47 @@ def test_send_to_device_without_permission(tmp_path):
         printer.send(b'x', uri=f'file://{dev}')
 
 
-def test_send_to_device_that_blocks(tmp_path, monkeypatch):
-    # A printer out of labels can block a write forever: give up with a clear message.
+@pytest.mark.parametrize('uri,path', [
+    ('file://localhost/dev/usb/lp0', '/dev/usb/lp0'),
+    ('file:///dev/usb/my%20printer', '/dev/usb/my printer'),
+])
+def test_device_path_parses_file_uris(uri, path):
+    assert printer._device_path(uri) == path
+
+
+@pytest.mark.parametrize('uri', ['file://otherhost/dev/usb/lp0', 'http://x/dev/usb/lp0', 'file://'])
+def test_device_path_rejects_other_uris(uri):
+    assert printer._device_path(uri) is None
+
+
+def test_send_to_device_that_stops_accepting(tmp_path):
+    # A printer out of labels stops taking data. Give up at the deadline AND stop
+    # writing: nothing more may arrive afterwards (a late print would duplicate labels).
     fifo = tmp_path / 'stuck'
-    os.mkfifo(fifo)  # opening a FIFO for writing blocks until a reader appears
-    with pytest.raises(RuntimeError, match='printer not responding'):
+    os.mkfifo(fifo)
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)  # a reader that never drains
+    try:
+        data = b'x' * (4 * 1024 * 1024)  # far more than the pipe buffer
+        with pytest.raises(RuntimeError, match=r'printer not responding.*partly printed label'):
+            printer._send_device(data, str(fifo), timeout=0.5)
+        got = 0
+        while True:
+            try:
+                chunk = os.read(reader, 1 << 16)
+            except BlockingIOError:
+                break
+            if not chunk:
+                break
+            got += len(chunk)
+        assert 0 < got < len(data)
+        import time as _t; _t.sleep(0.3)
+        assert os.read(reader, 1 << 16) == b''  # writer closed: nothing more is coming
+    finally:
+        os.close(reader)
+
+
+def test_send_to_fifo_without_reader_is_not_connected(tmp_path):
+    fifo = tmp_path / 'nobody'
+    os.mkfifo(fifo)
+    with pytest.raises(RuntimeError, match='printer not connected'):
         printer._send_device(b'x', str(fifo), timeout=0.5)
