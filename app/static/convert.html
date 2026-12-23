@@ -73,9 +73,13 @@ go.onclick=async()=>{go.disabled=true;go.textContent='Converting…';out.innerHT
   if(all)all.onclick=()=>{const t=chosen().length!=picks.length;picks.forEach(c=>c.checked=t);lab()};
   whats.forEach(w=>w.onchange=lab);lab();
   // Printer state from the USB bridge (out of labels, head open, ...); hidden when unknown.
-  const pst=document.getElementById('pst'),pstat=async()=>{try{const r=await fetch('api/printer');const k=await r.json();
+  // While it says printing, look again every 3 s (up to 2 min) so it ends on "ready".
+  let polls=0,ptimer=null;
+  const pst=document.getElementById('pst'),pstat=async(again)=>{clearTimeout(ptimer);if(!again)polls=0;
+   try{const r=await fetch('api/printer');const k=await r.json();
    if(!r.ok||k.ready==null){pst.hidden=true;return}
-   pst.hidden=false;pst.className=k.ready?'m':'warn';pst.textContent='Printer: '+(k.message||(k.ready?'ready':'not ready'))}
+   pst.hidden=false;pst.className=k.ready?'m':'warn';pst.textContent='Printer: '+(k.message||(k.ready?'ready':'not ready'));
+   if(k.printing&&++polls<40)ptimer=setTimeout(()=>pstat(true),3000)}
    catch(e){pst.hidden=true}};pstat();
   document.querySelectorAll('ol.sel label').forEach((l,i)=>l.onclick=()=>{picks[i].checked=!picks[i].checked;lab()});
   pr.onclick=async()=>{const key=sig();
