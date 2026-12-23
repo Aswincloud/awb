@@ -214,6 +214,22 @@ def test_converter_failed_print_is_not_a_repeat(page, server):
     assert sent == [1]
 
 
+def test_converter_printer_status_followed_until_ready(page, server):
+    states = [{'ready': True, 'printing': False, 'message': 'ready'},
+              {'ready': True, 'printing': True, 'message': 'printing'},
+              {'ready': True, 'printing': False, 'message': 'ready'}]
+    page.route('**/api/printer', lambda r: r.fulfill(json=states.pop(0) if len(states) > 1 else states[0]))
+    page.route('**/api/print', lambda r: r.fulfill(json={'job': None, 'pages': 4}))
+    page.goto(server.url + '/')
+    page.set_input_files('#f', files=[{'name': 'mixed.pdf', 'mimeType': 'application/pdf', 'buffer': synth.mixed_pdf()}])
+    page.click('#go')
+    pst = page.locator('#pst')
+    expect(pst).to_have_text('Printer: ready')
+    page.locator('#pr').click()
+    expect(pst).to_have_text('Printer: printing')
+    expect(pst).to_have_text('Printer: ready', timeout=8000)  # polled again after 3 s
+
+
 def test_converter_rejects_non_pdf(page, server):
     page.goto(server.url + '/')
     page.set_input_files('#f', files=[{'name': 'x.pdf', 'mimeType': 'application/pdf', 'buffer': b'not a pdf'}])

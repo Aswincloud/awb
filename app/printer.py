@@ -21,7 +21,7 @@ Env (all optional):
                  which thermal heads print faint/broken. Labels are always plain (barcode bar
                  widths must not change).
 """
-import errno, json, os, select, socket, struct, time, urllib.parse, urllib.request
+import errno, json, os, re, select, socket, struct, time, urllib.parse, urllib.request
 import fitz
 
 DPI = 203
@@ -357,6 +357,29 @@ def _bridge(path, request, data=b'', timeout=BRIDGE_TIMEOUT):
     return reply
 
 
+# The bridge reports a job done once its bytes are on USB, but the printer keeps printing for
+# a while (6 in per label at SPEED in/s). While it does, it may not answer the bridge's status
+# query in time, so the bridge says "did not answer the status check". awb remembers when the
+# labels it sent should be out and, until then, reports that as printing and retries a new job
+# (the bridge checks status *before* sending anything, so a refused job printed nothing).
+STATUS_SILENT = 'printer did not answer the status check'
+BUSY_MARGIN = 5      # seconds on top of the estimated print time
+BUSY_RETRY_EVERY = 2  # seconds between retries of a job refused while the printer is busy
+_busy_until = 0.0
+
+
+def _print_seconds(data):
+    """Rough time for the printer to physically print a TSPL job."""
+    labels = len(re.findall(rb'\r\nPRINT \d+(?:,(\d+))?', data)) or 1
+    m = re.search(rb'SPEED (\d+(?:\.\d+)?)', data)
+    speed = float(m.group(1)) if m else 4.0
+    return labels * 6.2 / max(speed, 1.0)
+
+
+def _busy():
+    return time.monotonic() < _busy_until
+
+
 def status(uri=URI):
     """Printer status from the USB bridge: {'ready', 'printing', 'message'}. None when the
     printer is not behind the bridge (ipp://, file://): nothing to ask without printing.
@@ -364,7 +387,12 @@ def status(uri=URI):
     path = _bridge_path(uri)
     if path is None:
         return None
-    r = _bridge(path, {'op': 'status'}, timeout=10)
+    try:
+        r = _bridge(path, {'op': 'status'}, timeout=10)
+    except RuntimeError as e:
+        if str(e).startswith(STATUS_SILENT) and _busy():
+            return {'ready': True, 'printing': True, 'message': 'printing'}
+        raise
     return {'ready': bool(r.get('ready')), 'printing': bool(r.get('printing')), 'message': r.get('message', '')}
 
 
@@ -372,9 +400,18 @@ def send(data, job_name='awb labels', uri=URI):
     """Send raw TSPL to the printer: through the USB bridge for unix:// URIs, straight to
     its USB device for file:// or /dev URIs, otherwise as an IPP Print-Job to a raw CUPS
     queue. Returns the IPP job id (None for the bridge or a device)."""
+    global _busy_until
     bridge = _bridge_path(uri)
     if bridge is not None:
-        _bridge(bridge, {'op': 'print', 'bytes': len(data)}, data)
+        while True:
+            try:
+                _bridge(bridge, {'op': 'print', 'bytes': len(data)}, data)
+                break
+            except RuntimeError as e:
+                if not (str(e).startswith(STATUS_SILENT) and _busy()):
+                    raise
+                time.sleep(BUSY_RETRY_EVERY)  # still printing the previous labels; nothing was sent
+        _busy_until = time.monotonic() + _print_seconds(data) + BUSY_MARGIN
         return None
     path = _device_path(uri)
     if path is not None:

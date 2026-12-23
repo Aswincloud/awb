@@ -40,6 +40,11 @@ def bitmaps(data):
 
 
 @pytest.fixture(autouse=True)
+def not_busy(monkeypatch):
+    monkeypatch.setattr(printer, '_busy_until', 0.0)
+
+
+@pytest.fixture(autouse=True)
 def no_tspl_env(monkeypatch):
     for k in ('TSPL_GAP', 'TSPL_DENSITY', 'TSPL_SPEED', 'TSPL_DIRECTION', 'INVOICE_BOLD'):
         monkeypatch.delenv(k, raising=False)
@@ -528,8 +533,9 @@ def fake_bridge(tmp_path):
                 state.got.append((req, rest))
                 import time as _t
                 _t.sleep(state.delay)
+                reply = state.reply.pop(0) if isinstance(state.reply, list) else state.reply
                 try:
-                    c.sendall(state.reply)
+                    c.sendall(reply)
                 except OSError:
                     pass
     threading.Thread(target=serve, daemon=True).start()
@@ -596,3 +602,57 @@ def test_bridge_answer_timeout(fake_bridge, monkeypatch):
 def test_bridge_timeout_above_bridge_deadline():
     import printer_bridge
     assert printer.BRIDGE_TIMEOUT > printer_bridge.DEADLINE + printer_bridge.LOCK_WAIT + 2 * printer_bridge.STATUS_TIMEOUT
+
+
+SILENT = b'{"ok": false, "error": "printer did not answer the status check (switched off or busy?)", "sent": 0}\n'
+TSPL2 = b'SIZE 101.6 mm,152.4 mm\r\nSPEED 2\r\nCLS\r\nBITMAP 0,0,1,1,0,x\r\nPRINT 1,1\r\nCLS\r\nBITMAP 0,0,1,1,0,y\r\nPRINT 1,1\r\n'
+
+
+def test_print_seconds_estimate():
+    assert printer._print_seconds(TSPL2) == pytest.approx(2 * 6.2 / 2)
+    assert printer._print_seconds(b'SPEED 4\r\nCLS\r\nPRINT 1,1\r\n') == pytest.approx(6.2 / 4)
+
+
+def test_status_silent_right_after_print_is_printing(fake_bridge):
+    printer.send(TSPL2, uri=fake_bridge.uri)
+    assert printer._busy()
+    fake_bridge.reply = SILENT
+    assert printer.status(fake_bridge.uri) == {'ready': True, 'printing': True, 'message': 'printing'}
+
+
+def test_status_silent_when_idle_is_an_error(fake_bridge):
+    fake_bridge.reply = SILENT
+    with pytest.raises(RuntimeError, match='did not answer the status check'):
+        printer.status(fake_bridge.uri)
+
+
+def test_print_while_previous_labels_still_printing_is_retried(fake_bridge, monkeypatch):
+    monkeypatch.setattr(printer, 'BUSY_RETRY_EVERY', 0.01)
+    printer.send(TSPL2, uri=fake_bridge.uri)
+    fake_bridge.reply = [SILENT, SILENT, b'{"ok": true, "bytes": 1}\n']
+    assert printer.send(b'x', uri=fake_bridge.uri) is None
+    assert [r for r, _ in fake_bridge.got].count({'op': 'print', 'bytes': 1}) == 3
+
+
+def test_print_silent_when_idle_fails_at_once(fake_bridge):
+    fake_bridge.reply = [SILENT, b'{"ok": true, "bytes": 1}\n']
+    with pytest.raises(RuntimeError, match='did not answer the status check'):
+        printer.send(b'x', uri=fake_bridge.uri)
+    assert len(fake_bridge.got) == 1
+
+
+def test_retry_stops_when_busy_window_ends(fake_bridge, monkeypatch):
+    import time
+    monkeypatch.setattr(printer, 'BUSY_RETRY_EVERY', 0.01)
+    monkeypatch.setattr(printer, '_busy_until', time.monotonic() + 0.2)
+    fake_bridge.reply = SILENT
+    with pytest.raises(RuntimeError, match='did not answer the status check'):
+        printer.send(b'x', uri=fake_bridge.uri)
+    assert 1 < len(fake_bridge.got) < 100
+
+
+def test_other_bridge_errors_not_retried_while_busy(fake_bridge):
+    printer.send(TSPL2, uri=fake_bridge.uri)
+    fake_bridge.reply = [b'{"ok": false, "error": "out of labels; nothing was printed", "sent": 0}\n']
+    with pytest.raises(RuntimeError, match='out of labels'):
+        printer.send(b'x', uri=fake_bridge.uri)
