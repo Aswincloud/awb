@@ -51,5 +51,9 @@ Print settings are defaults in `app/printer.py` (darkness 12, speed 2, direction
 override them with `TSPL_DENSITY`, `TSPL_SPEED`, `TSPL_DIRECTION` or `TSPL_GAP` under `awb` in
 `docker-compose.yml`, then `docker compose up -d`.
 
+## Order status (23 Dec 2026)
+* `/scan` shows the dispatch date (label pickup date for Amazon, else the marketplace dispatch-by) as TODAY / Tomorrow / date.
+* `/` has an order search (`GET /api/status?q=`): 3D print plates from the print plan, label uploaded / printed (`data/prints.jsonl`, written by `/api/print`), packed (scan log), dispatch date, picked up / delivered, marketplace status. The marketplace + plan data comes from `data/enrich.json`, rebuilt every 30 min by the agent (`scripts/awb_enrich.py`).
+
 ## Scan log
 Every Pack Check scan is POSTed to `/api/scan` and appended to `data/scans.jsonl` (awb, order, code, channel, sku, status packed|dup|cancelled|notfound, ts ms). Read with `GET /api/scans?since=<ms>`. On first load the scanner uploads its old localStorage scans once (backfill).

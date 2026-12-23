@@ -16,6 +16,7 @@ form{padding:6px}input{font-size:18px;padding:8px;width:60%}button{font-size:18p
 label.btn{display:inline-block;padding:10px 14px;background:#333;border-radius:8px;margin:6px}
 #nav{padding:8px;font-size:15px;display:flex;justify-content:space-between;background:#222}#nav a{color:#6cf;text-decoration:none}
 .add{display:inline-block;padding:8px 12px;background:#06c;border-radius:8px;margin:6px;font-size:15px}
+#disp{font-size:22px;font-weight:800;padding:8px;border-radius:8px;margin:6px}.d0{background:#c00;color:#fff}.d1{background:#e80;color:#000}.d2{background:#225;color:#cdf}.dl{background:#600;color:#fff}
 #ctl{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;align-items:center;padding:4px;font-size:14px}#ctl input[type=range]{width:38%;padding:0}#ctl button{font-size:15px;padding:6px 10px}
 </style></head><body>
 <div id="nav"><b>📦 Pack Check</b> <a href="./">🖨️ PDF → 4×6 labels</a></div>
@@ -35,6 +36,9 @@ function backfill(){if(localStorage.scanSync)return;const items=Object.entries(p
 async function load(){try{data=await (await fetch('data.json?'+Date.now())).json()}catch(e){st.textContent='Could not load data.json'}}
 function beep(ok){try{const a=new AudioContext(),o=a.createOscillator();o.frequency.value=ok?880:220;o.connect(a.destination);o.start();setTimeout(()=>{o.stop();a.close()},ok?150:500)}catch(e){}
  if(navigator.vibrate)navigator.vibrate(ok?80:[200,100,200])}
+function rel(d){if(!d)return null;const t=new Date(d+'T00:00:00'),n=new Date();n.setHours(0,0,0,0);const k=Math.round((t-n)/864e5);
+ const nice=t.toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short'});
+ return k<0?{c:'dl',t:'⚠️ LATE: was '+nice}:k==0?{c:'d0',t:'TODAY'}:k==1?{c:'d1',t:'Tomorrow · '+nice}:{c:'d2',t:nice}}
 function find(code){code=String(code).trim().replace(/\s/g,'');
  if(data.awb&&data.awb[code])return data.awb[code];
  for(const k in (data.awb||{})){const r=data.awb[k];if(r.order===code||(code.length>=10&&(k.endsWith(code)||code.endsWith(k))))return r}
@@ -45,8 +49,9 @@ async function show(code,quiet){lastCode=code;
  if(!r){beep(false);if(!quiet)logScan({code,status:'notfound',ts:now});res.innerHTML=`<div id="banner" class="bad">NOT FOUND</div><div class="m">${esc(code)}</div><div class="m">Not in the label list yet. Upload the label PDF on the 4×6 page first.</div>`;return}
  beep(true);const k=r.awb||code;const dup=packed[k];if(!quiet){packed[k]=now;localStorage.packed=JSON.stringify(packed);logScan({awb:k,order:r.order,code,channel:r.channel,sku:(r.items||[]).map(i=>i.sku).join(','),status:r.cancelled?'cancelled':dup?'dup':'packed',ts:now})}
  let h=r.cancelled?`<div id="banner" class="bad">❌ ORDER CANCELLED — DON'T SHIP</div>`:`<div id="banner" class="${dup?'done':'ok'}">${dup?'ALREADY SCANNED '+new Date(dup).toLocaleTimeString():'✓ '+esc(r.channel||'')+' order'}</div>`;
+ const dd=r.cancelled?null:rel(r.dispatch);if(dd)h+=`<div id="disp" class="${dd.c}">🚚 Dispatch: ${esc(dd.t)}</div>`;else if(!r.cancelled)h+=`<div class="m">Dispatch date not known yet</div>`;
  for(const it of r.items){const im=(it.images||[it.image]).filter(Boolean);h+=`<div>${im.length?im.map(s=>`<img src="${esc(s)}">`).join(''):`<label class="add">📷 Add product photo<input type="file" accept="image/*" capture="environment" hidden data-sku="${esc(it.sku)}" onchange="addImg(this,this.dataset.sku)"></label>`}</div><div class="q">× ${esc(it.qty)}</div><div class="t">${esc(it.variant)}</div><div class="m">${esc(it.title)}<br>${esc(it.sku)}</div>`}
- h+=`<div class="m">Order ${esc(r.order)} · AWB ${esc(k)}${r.shipby?' · ship by '+esc(r.shipby):''}${r.cod?' · <b>COD</b>':''}</div>`;
+ h+=`<div class="m">Order ${esc(r.order)} · AWB ${esc(k)}${r.shipby&&r.shipby!==r.dispatch?' · ship by '+esc(r.shipby):''}${r.cod?' · <b>COD</b>':''}</div>`;
  res.innerHTML=h}
 document.getElementById('f').onsubmit=e=>{e.preventDefault();last='';show(document.getElementById('awb').value)};
 const hints=new Map();const reader=new ZXing.BrowserMultiFormatReader();

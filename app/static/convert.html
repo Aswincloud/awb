@@ -20,9 +20,15 @@ ol.sel input{width:22px;height:22px;flex:none;margin-top:1px}
 .what input{position:absolute;opacity:0;pointer-events:none}.what label:has(input:checked){border-color:#0a3;background:#0a3;color:#fff;font-weight:600}
 .what label:has(input:focus-visible){outline:2px solid #6cf}
 label.c{display:block;margin-top:12px;font-size:15px}
+.srch{display:flex;gap:6px;margin-bottom:14px}.srch input{flex:1;font-size:17px;padding:10px;border-radius:8px;border:1px solid #444;background:#1b1b1b;color:#eee}.srch button{width:auto;margin:0;padding:10px 16px;background:#06c}
+.oc{border:1px solid #333;border-radius:12px;padding:10px 12px;margin-bottom:12px;background:#181818}.oc h3{margin:0 0 4px;font-size:16px}.oc .it{display:flex;gap:8px;align-items:center;margin:6px 0;font-size:14px}.oc .it img{width:54px;height:54px;object-fit:contain;background:#fff;border-radius:6px}
+.stp{list-style:none;padding:0;margin:8px 0 0}.stp li{display:flex;gap:8px;padding:5px 0;border-top:1px solid #262626;font-size:14px}.stp .k{flex:none;width:118px;color:#aaa}.cx{background:#a00;color:#fff;padding:6px;border-radius:6px;font-weight:700;margin:6px 0}
+.tag{display:inline-block;padding:1px 7px;border-radius:6px;font-weight:700}.d0{background:#c00;color:#fff}.d1{background:#e80;color:#000}.d2{background:#225;color:#cdf}.dl{background:#600;color:#fff}
 </style></head><body>
 <div id="nav"><a href="scan">📦 Pack Check</a> <b>🖨️ PDF → 4×6 labels</b></div>
 <main>
+<form class="srch" id="sf"><input id="sq" placeholder="🔎 Order ID or AWB: check status" autocomplete="off"><button>Check</button></form>
+<div id="sres"></div>
 <div class="drop" id="drop">Tap to choose, or drop, the Amazon / Flipkart label PDFs<br><span class="m" id="fl">No file chosen</span></div>
 <input type="file" id="f" accept="application/pdf,.pdf" multiple hidden>
 <button id="go" disabled>Convert</button>
@@ -93,4 +99,31 @@ go.onclick=async()=>{go.disabled=true;go.textContent='Converting…';out.innerHT
    busy=false;lab();pstat()};
  }catch(e){out.innerHTML=`<p class="err">Failed: ${esc(e.message)}</p>`}
  go.disabled=false;go.textContent='Convert'};
+
+const sres=document.getElementById('sres');
+const tm=ms=>ms?new Date(ms).toLocaleString('en-IN',{weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'}):'';
+function rel(d){if(!d)return null;const t=new Date(d+'T00:00:00'),n=new Date();n.setHours(0,0,0,0);const k=Math.round((t-n)/864e5);
+ const nice=t.toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short'});
+ return k<0?{c:'dl',t:'was '+nice}:k==0?{c:'d0',t:'TODAY'}:k==1?{c:'d1',t:'Tomorrow · '+nice}:{c:'d2',t:nice}}
+function card(o){const st=(ok,txt)=>`${ok===true?'✅':ok===false?'⏳':ok}${txt?' '+txt:''}`,row=(k,v)=>`<li><span class="k">${k}</span><span>${v}</span></li>`;
+ let h=`<div class="oc"><h3>${esc(o.channel||'')} · ${esc(o.order)}${o.cod?' · <b>COD</b>':''}</h3>`;
+ if(o.created)h+=`<div class="m">Ordered ${esc(o.created)}</div>`;
+ if(o.cancelled)h+=`<div class="cx">❌ ORDER CANCELLED: don't ship${o.dispatched?'':''}</div>`;
+ for(const it of o.items)h+=`<div class="it">${it.image?`<img src="${esc(it.image)}">`:''}<div><b>× ${esc(it.qty??'')}</b> ${esc(it.variant||it.title||'')}<br><span class="m">${esc(it.sku||'')}</span></div></div>`;
+ let p;if(o.print.length)p=o.print.map(x=>x.status=='done'?st(true,`Printed · ${esc(x.p)} on ${esc(x.printer)} (${esc(x.day)}${x.mark?' '+esc(x.mark.replace('✅','').trim()):''})`):x.status=='printing'?st('🖨️',`Printing now · ${esc(x.p)} on ${esc(x.printer)}`):x.status=='cancelled'?st('❌',`${esc(x.p)} cancelled`):st('🕒',`Not printed yet · ${esc(x.p)} planned ${esc(x.day)}, ${esc(x.time)} on ${esc(x.printer)}`)).join('<br>');
+ else p=o.ready_stock?st(true,'Ready stock: no print needed'):st('➖','Not in the print plan');
+ const L=o.label,dd=rel(o.dispatch);
+ h+='<ul class="stp">'+row('3D print',p)
+  +row('Label',L.uploaded?st(true,`Uploaded ${tm(L.uploaded)}${L.awb?' · AWB '+esc(L.awb):''}`):st(false,'Not uploaded yet'))
+  +row('Label printed',L.printed?st(true,tm(L.printed)):L.uploaded?st(false,'Not printed on the thermal printer'+(L.print_log?'':' (print log starts 23 Dec)')):st(false,'—'))
+  +row('Packed',o.packed?st(true,'Scanned '+tm(o.packed)):st(false,'Not scanned in Pack Check'))
+  +row(o.pickup?'Pickup date':'Dispatch by',dd?`<span class="tag ${dd.c}">${esc(dd.t)}</span>${o.pickup&&o.shipby&&o.shipby!==o.pickup?' <span class="m">(ship-by '+esc(o.shipby)+')</span>':''}`:'<span class="m">unknown</span>')
+  +row('Dispatched',o.delivered?st(true,'Delivered'):o.dispatched?st(true,'Handed to courier'):o.cancelled?st('➖','Cancelled'):st(false,'Not picked up yet'))
+  +row(o.channel=='Flipkart'?'Flipkart status':'Amazon status',`<span class="m">${esc(o.mkt||'unknown')}</span>`)+'</ul></div>';
+ return h}
+document.getElementById('sf').onsubmit=async e=>{e.preventDefault();const q=document.getElementById('sq').value.trim();if(!q){sres.innerHTML='';return}
+ sres.innerHTML='<p class="m">Checking…</p>';
+ try{const r=await fetch('api/status?q='+encodeURIComponent(q));const j=await r.json();if(!r.ok)throw new Error(j.detail||r.status);
+  sres.innerHTML=j.results.length?j.results.map(card).join('')+`<p class="m">Order status from Amazon / Flipkart and the print plan, updated ${tm(j.updated)||'never'} (every 30 min).</p>`:`<p class="warn">No order found for “${esc(q)}”.</p>`}
+ catch(x){sres.innerHTML=`<p class="err">${esc(x.message)}</p>`}};
 </script></body></html>
