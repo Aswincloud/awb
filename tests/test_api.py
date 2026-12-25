@@ -6,6 +6,7 @@ import os
 import sys
 import time
 
+import fitz
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -81,7 +82,7 @@ def test_convert_writes_store_and_pdf(app):
     assert j['pdf'].startswith('out/labels-4x6-') and pdf.read_bytes().startswith(b'%PDF')
     assert json.loads(pdf.with_suffix('.json').read_text()) == {
         'kinds': ['label', 'invoice', 'label', 'invoice', 'other'], 'groups': [[0, 1], [2, 3]],
-        'awbs': [synth.AMZ_AWB, synth.FK_AWB]}
+        'awbs': [synth.AMZ_AWB, synth.FK_AWB], 'orders': [synth.AMZ_ORDER, synth.FK_ORDER]}
     store = json.loads(app.STORE.read_text())
     assert set(store) == {synth.AMZ_AWB, synth.FK_AWB}
     assert store[synth.FK_AWB]['cod'] is True and abs(store[synth.FK_AWB]['added'] - time.time()) < 60
@@ -506,6 +507,30 @@ def test_unprinted_keeps_a_label_uploaded_before_the_first_print(app, sent, spy_
     got = {x['order']: x for x in app.client.get('/api/unprinted').json()['orders']}
     app.client.post('/api/print', data={'pdf': got[synth.AMZ_ORDER]['pdf'], 'labels': got[synth.AMZ_ORDER]['idx']})
     assert [x['order'] for x in app.client.get('/api/unprinted').json()['orders']] == [synth.FK_ORDER]
+
+
+def test_unprinted_hides_flipkart_until_its_label_can_be_made(app):
+    now = time.time()
+    o = {'channel': 'Flipkart', 'mkt': 'APPROVED', 'shipby': day(1)}
+    got = unprinted(app, {'EARLY': {**o, 'label_from': now + 3600}, 'OPEN': {**o, 'label_from': now - 3600},
+                          'UNKNOWN': o, 'HAS-LABEL': {**o, 'label_from': now + 3600}},
+                    {'1': {'awb': '1', 'order': 'HAS-LABEL', 'added': now, 'logged': True}})
+    assert {x['order'] for x in got} == {'OPEN', 'UNKNOWN', 'HAS-LABEL'}
+
+
+def test_unprinted_drops_a_printed_label_with_an_unreadable_awb(app, sent, spy_pages):
+    doc = fitz.open()
+    synth.add_amazon_label(doc, 'NOT-AN-AWB')
+    synth.add_amazon_invoice(doc, synth.AMZ_ORDER, synth.AMZ_ITEMS)
+    j = upload(app, ('odd.pdf', doc.tobytes())).json()
+    assert j['no_awb'] == 1
+    app.ENRICH.write_text(json.dumps({'orders': {synth.AMZ_ORDER: {'mkt': 'Unshipped', 'shipby': day(2)}}}))
+    left = lambda: [x['order'] for x in app.client.get('/api/unprinted').json()['orders']]
+    assert left() == [synth.AMZ_ORDER]
+    app.client.post('/api/print', data={'pdf': j['pdf'].split('/')[1], 'print_labels': 'false'})
+    assert left() == [synth.AMZ_ORDER]
+    app.client.post('/api/print', data={'pdf': j['pdf'].split('/')[1]})
+    assert left() == []
 
 
 def test_unprinted_cancelled_plates_and_missing_sku(app):

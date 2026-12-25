@@ -52,7 +52,11 @@ def classify(page):
     return 'other'
 
 
-def _decode(page, clip, want=r'^\d{8,20}$'):
+# courier AWBs are digits; India Post (Speed Post) uses two letters, 9 digits, two letters: AM110086445IN
+AWB_RE = r'^(\d{8,20}|[A-Z]{2}\d{9}[A-Z]{2})$'
+
+
+def _decode(page, clip, want=AWB_RE):
     """Return the topmost linear barcode in clip whose text matches `want`."""
     pix = page.get_pixmap(clip=clip, dpi=220, colorspace=fitz.csGRAY)
     img = Image.frombytes('L', (pix.width, pix.height), pix.samples)

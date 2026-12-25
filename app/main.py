@@ -133,7 +133,8 @@ async def api_convert(files: list[UploadFile] = File(...)):
     # always belong together (two conversions in the same second used to collide).
     name = time.strftime('labels-4x6-%Y%m%d-%H%M%S-', time.localtime(now)) + os.urandom(3).hex() + '.pdf'
     (OUT / name).with_suffix('.json').write_text(json.dumps({'kinds': kinds, 'groups': groups,
-                                                            'awbs': [r['awb'] for r in allrec]}))
+                                                            'awbs': [r['awb'] for r in allrec],
+                                                            'orders': [r['order'] for r in allrec]}))
     (OUT / name).write_bytes(merged.tobytes(garbage=3, deflate=True))
     missing = sorted({it['sku'] for r in allrec for it in r['items'] if not image_for(it['sku'])})
     return {'pdf': 'out/' + name, 'stats': stats, 'missing_images': missing,
@@ -204,13 +205,13 @@ def api_print(pdf: str = Form(...), invoices: bool = Form(True), labels: str = F
         job = printer.send(data, job_name=p.name)
     except Exception as e:
         raise HTTPException(502, f'Printer: {e}')
-    awbs = meta.get('awbs') or []
+    awbs, ords = meta.get('awbs') or [], meta.get('orders') or []
     if labels.strip():
-        awbs = [awbs[n] for n in sorted(sel) if n < len(awbs)]
+        awbs, ords = ([x[n] for n in sorted(sel) if n < len(x)] for x in (awbs, ords))
     what = 'both' if invoices and print_labels else 'labels' if print_labels else 'invoices'
     with lock, PRINTS.open('a') as f:
         f.write(json.dumps({'ts': int(time.time() * 1000), 'pdf': p.name, 'what': what,
-                            'awbs': [a for a in awbs if a]}) + '\n')
+                            'awbs': [a for a in awbs if a], 'orders': [o for o in ords if o]}) + '\n')
     return {'job': job, 'pages': pages}
 
 
@@ -355,11 +356,17 @@ def api_status(q: str):
 def api_unprinted():
     """Open orders whose shipping label has not been printed yet, earliest dispatch first.
     label='upload': its PDF has not been uploaded here; 'print': uploaded, not sent to the printer
-    ('pdf' + 'idx' are what /api/print needs, '' when the PDF is gone)."""
+    ('pdf' + 'idx' are what /api/print needs, '' when the PDF is gone).
+    A Flipkart order is left out until 'label_from' (unix time): Flipkart gives no label before that."""
     store, orders = load(STORE, {}), enrich_orders()
     prints = read_jsonl(PRINTS)
     log_start = min((x.get('ts', 0) for x in prints), default=0) / 1000
     printed = {a for x in prints if x.get('what') != 'invoices' for a in x.get('awbs') or []}
+    printed_order = {}  # by order id too: a label whose AWB could not be read is only known by its invoice
+    for x in prints:
+        if x.get('what') != 'invoices':
+            for o in x.get('orders') or []:
+                printed_order[o] = max(x.get('ts', 0), printed_order.get(o, 0))
     packed_awb, packed_order = set(), {}
     for x in read_scans():
         if x.get('status') in ('packed', 'dup'):
@@ -378,9 +385,11 @@ def api_unprinted():
         since = shipment_start(e)
         labels = [r for r in by_order.get(oid, []) if r.get('added', 0) >= since]
         awbs = {r['awb'] for r in labels}
-        if awbs & printed or awbs & packed_awb or packed_order.get(oid, 0) / 1000 > since:
+        if awbs & printed or awbs & packed_awb or max(packed_order.get(oid, 0), printed_order.get(oid, 0)) / 1000 > since:
             continue
         r = max(labels, key=lambda r: r.get('added', 0), default=None)
+        if not r and (e.get('label_from') or 0) > time.time():
+            continue
         if r and not r.get('logged') and r.get('added', 0) < log_start:  # uploaded before prints were logged: unknown, so not listed
             continue
         pdf, idx = label_pdf(r['awb']) if r else ('', None)

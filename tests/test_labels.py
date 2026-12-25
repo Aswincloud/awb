@@ -66,7 +66,7 @@ def test_convert_stats(mixed):
         {'labels': 2, 'invoices': 2, 'other': 1, 'pages': 4}
 
 
-@pytest.mark.parametrize('awb', ['12345678', '361234567890', '12345678901234567890'])
+@pytest.mark.parametrize('awb', ['12345678', '361234567890', '12345678901234567890', 'AM123456785IN'])
 def test_awb_decoded_from_barcode(awb):
     _, recs, _ = labels.convert(synth.amazon_pdf([(awb, synth.AMZ_ORDER, synth.AMZ_ITEMS[:1])]))
     assert recs[0]['awb'] == awb
