@@ -497,3 +497,46 @@ def test_unprinted_gives_the_print_job_for_the_label(app, sent, spy_pages):
     assert r.status_code == 200 and spy_pages == [{2, 3}]
     left = app.client.get('/api/unprinted').json()['orders']
     assert [x['order'] for x in left] == [synth.AMZ_ORDER]
+
+
+def test_unprinted_keeps_a_label_uploaded_before_the_first_print(app, sent, spy_pages):
+    upload(app, ('mixed.pdf', synth.mixed_pdf()))
+    o = {'mkt': 'Unshipped', 'shipby': day(2)}
+    app.ENRICH.write_text(json.dumps({'orders': {synth.AMZ_ORDER: o, synth.FK_ORDER: o}}))
+    got = {x['order']: x for x in app.client.get('/api/unprinted').json()['orders']}
+    app.client.post('/api/print', data={'pdf': got[synth.AMZ_ORDER]['pdf'], 'labels': got[synth.AMZ_ORDER]['idx']})
+    assert [x['order'] for x in app.client.get('/api/unprinted').json()['orders']] == [synth.FK_ORDER]
+
+
+def test_unprinted_cancelled_plates_and_missing_sku(app):
+    (app.IMG / 'SKU-X.jpg').write_bytes(b'x')
+    o = {'mkt': 'Unshipped', 'shipby': day(2), 'order_items': [{'qty': 1, 'title': 'T'}],
+         'print': [{'p': 'P1', 'status': 'cancelled'}]}
+    got = unprinted(app, {'A': o})[0]
+    assert got['ready'] is False and got['items'][0]['image'] == ''
+
+
+def test_label_pdf_is_the_newest_upload(app, tmp_path):
+    for name, age in (('labels-4x6-20261225-100000-ffffff', 60), ('labels-4x6-20261225-100000-000000', 0)):
+        (app.OUT / (name + '.pdf')).write_bytes(b'%PDF')
+        side = app.OUT / (name + '.json')
+        side.write_text(json.dumps({'awbs': ['1'], 'groups': [[0]]}))
+        os.utime(side, (time.time() - age,) * 2)
+    assert app.label_pdf('1') == ('labels-4x6-20261225-100000-000000.pdf', 0)
+
+
+def test_status_of_a_reopened_order_ignores_the_first_shipment(app):
+    now = time.time()
+    unprinted(app, {'OD12345': {'channel': 'Flipkart', 'mkt': 'APPROVED', 'shipby': day(1), 'reopened': True}},
+              {'1': {'awb': '1', 'order': 'OD12345', 'added': now - 18 * DAY, 'ship_date': day(-17)}},
+              prints=[{'ts': (now - 18 * DAY) * 1000, 'what': 'both', 'awbs': ['1']}],
+              scans=[{'awb': '1', 'order': 'OD12345', 'status': 'packed', 'ts': (now - 17 * DAY) * 1000}])
+    got = app.client.get('/api/status?q=OD12345').json()['results'][0]
+    assert got['packed'] is None and got['label']['uploaded'] is None and got['label']['printed'] is None
+    assert got['dispatch'] == day(1)
+
+
+def test_cancelled_order_state_wins_over_the_awb_entry(app):
+    app.STORE.write_text(json.dumps({'1': {'awb': '1', 'order': 'O1', 'items': []}}))
+    app.ENRICH.write_text(json.dumps({'1': {'cancelled': True}, 'O1': {'cancelled': False}}))
+    assert app.client.get('/data.json').json()['awb']['1']['cancelled'] is False

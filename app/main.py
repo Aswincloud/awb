@@ -34,6 +34,8 @@ def safe(sku):
 def image_for(sku):
     """img/<SKU>.jpg, else the longest known SKU that is a prefix of this one
     (Flipkart adds -01 etc.), else ''."""
+    if not sku:
+        return ''
     names = {p.stem: p.name for p in IMG.glob('*.jpg')}
     s = safe(sku)
     if s in names:
@@ -81,9 +83,17 @@ def order_fields(o):
     if not o:
         return {}
     f = {k: o[k] for k in ('shipby', 'cod') if o.get(k) not in (None, '')}
-    if o.get('cancelled'):
-        f['cancelled'] = True
+    if 'cancelled' in o:
+        f['cancelled'] = bool(o['cancelled'])
     return f
+
+
+def shipment_start(e):
+    """Unix time from which labels, prints and scans belong to the order's current shipment. 0 = all of
+    them, except on an order that already shipped once and got a new shipment ('reopened')."""
+    if e.get('reopened') and e.get('shipby'):
+        return time.mktime(time.strptime(e['shipby'], '%Y-%m-%d')) - 7 * 86400
+    return 0
 
 
 @app.post('/api/convert')
@@ -112,7 +122,7 @@ async def api_convert(files: list[UploadFile] = File(...)):
         store = load(STORE, {})
         for r in allrec:
             if r['awb']:
-                r['added'] = now
+                r['added'], r['logged'] = now, True  # logged: its prints are recorded in PRINTS
                 store[r['awb']] = r
         store = {k: v for k, v in store.items() if now - v.get('added', now) < KEEP_DAYS * 86400}
         STORE.write_text(json.dumps(store, ensure_ascii=False))
@@ -315,11 +325,14 @@ def api_status(q: str):
     res = []
     for oid in ids[:10]:
         e = orders.get(oid, {})
-        labels = [r for a, r in store.items() if r.get('order') == oid or a == oid]
+        since = shipment_start(e)
+        labels = [r for a, r in store.items() if (r.get('order') == oid or a == oid) and r.get('added', 0) >= since]
         awbs = {r['awb'] for r in labels if r.get('awb')}
-        sc = [x for x in scans if x.get('awb') in awbs or (x.get('order') and x.get('order') == oid)]
+        sc = [x for x in scans if x.get('ts', 0) / 1000 >= since
+              and (x.get('awb') in awbs or (x.get('order') and x.get('order') == oid))]
         packed = [x['ts'] for x in sc if x.get('status') in ('packed', 'dup')]
-        pr = [x['ts'] for x in prints if awbs & set(x.get('awbs') or []) and x.get('what') != 'invoices']
+        pr = [x['ts'] for x in prints if awbs & set(x.get('awbs') or [])
+              and x.get('what') != 'invoices' and x['ts'] / 1000 >= since]
         items = [{'sku': it['sku'], 'qty': it.get('qty'), 'variant': it.get('variant', ''), 'title': it.get('title', ''),
                   'image': image_for(it['sku'])} for r in labels[:1] for it in r.get('items', [])]
         if not items:
@@ -362,16 +375,13 @@ def api_unprinted():
         if (not mkt or mkt.startswith('Pending') or e.get('cancelled') or e.get('dispatched') or e.get('delivered')
                 or (e.get('shipby') or '9999') < old):
             continue
-        labels, since = by_order.get(oid, []), 0
-        if e.get('reopened') and e.get('shipby'):
-            # a new shipment on an order that already shipped once: the first shipment's label and scan don't count
-            since = time.mktime(time.strptime(e['shipby'], '%Y-%m-%d')) - 7 * 86400
-            labels = [r for r in labels if r.get('added', 0) >= since]
+        since = shipment_start(e)
+        labels = [r for r in by_order.get(oid, []) if r.get('added', 0) >= since]
         awbs = {r['awb'] for r in labels}
         if awbs & printed or awbs & packed_awb or packed_order.get(oid, 0) / 1000 > since:
             continue
         r = max(labels, key=lambda r: r.get('added', 0), default=None)
-        if r and r.get('added', 0) < log_start:  # uploaded before prints were logged: unknown, so not listed
+        if r and not r.get('logged') and r.get('added', 0) < log_start:  # uploaded before prints were logged: unknown, so not listed
             continue
         pdf, idx = label_pdf(r['awb']) if r else ('', None)
         items = (r or {}).get('items') or e.get('order_items') or []
@@ -383,7 +393,7 @@ def api_unprinted():
                     'items': [{'sku': i.get('sku') or '', 'qty': i.get('qty'), 'title': i.get('variant') or i.get('title') or '',
                                'image': image_for(i.get('sku') or '')} for i in items],
                     'label': 'print' if r else 'upload', 'awb': r['awb'] if r else '', 'pdf': pdf, 'idx': idx,
-                    'ready': not todo and bool(pr or e.get('ready_stock')),
+                    'ready': not todo and bool(e.get('ready_stock') or any(x.get('status') == 'done' for x in pr)),
                     'printing': any(x['status'] == 'printing' for x in todo),
                     'plates_left': len(todo), 'last_plate': f"{todo[-1].get('day', '')}, {todo[-1].get('time', '')}" if todo else ''})
     res.sort(key=lambda o: (o['dispatch'] or '9999', o['order']))
@@ -393,7 +403,7 @@ def api_unprinted():
 
 def label_pdf(awb):
     """(pdf name, label index) of the newest converted PDF that holds this AWB's label, for /api/print."""
-    for side in sorted(OUT.glob('labels-4x6-*.json'), reverse=True):
+    for side in sorted(OUT.glob('labels-4x6-*.json'), key=lambda p: p.stat().st_mtime, reverse=True):
         meta = load(side, {})
         awbs = meta.get('awbs') or []
         if awb in awbs and meta.get('groups') and side.with_suffix('.pdf').exists():

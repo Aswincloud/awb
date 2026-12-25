@@ -131,21 +131,24 @@ document.getElementById('sf').onsubmit=async e=>{e.preventDefault();const q=docu
  catch(x){sres.innerHTML=`<p class="err">${esc(x.message)}</p>`}};
 // Open orders whose label is not printed yet (GET /api/unprinted)
 const up=document.getElementById('up');
-async function unprinted(){let j;
- try{const r=await fetch('api/unprinted');if(!r.ok)throw 0;j=await r.json()}catch(e){up.hidden=false;up.innerHTML='<p class="err">Could not load the orders to print.</p>';return}
+// Only the newest answer is shown, and never while a label is being sent (that send refreshes the list itself).
+let ugen=0,sending=0;const uerr={};
+async function unprinted(){let j;const g=++ugen,stale=()=>sending||g!==ugen;
+ try{const r=await fetch('api/unprinted');if(!r.ok)throw 0;j=await r.json();if(stale())return}catch(e){if(stale())return;up.hidden=false;up.innerHTML='<p class="err">Could not load the orders to print.</p>';return}
  const n=j.orders.length;up.hidden=false;
  up.innerHTML=`<h2>${n?`🏷️ Labels to print (${n})`:'✅ All labels printed'}</h2>`+j.orders.map((o,i)=>{const d=rel(o.dispatch);
   return `<div class="o"><div>${d?`<span class="tag ${d.c}">${esc(d.t)}</span> `:''}${esc(o.channel)}${o.cod?' · <b>COD</b>':''}${o.reopened?' · <span class="warn">2nd shipment</span>':''}</div>
 <div class="r"><span class="id">${esc(o.order)}</span><button class="cp" data-i="${i}">Copy ID</button></div>`
   +o.items.map(t=>`<div class="it">${t.image?`<img src="${esc(t.image)}" alt="">`:''}<div><b>× ${esc(t.qty??'')}</b> ${esc(t.title||t.sku)}</div></div>`).join('')
-  +`<div class="r m"><span>${o.ready?'✅ Product ready':o.plates_left?(o.printing?'🖨️ 3D printing now':'🕒 Not 3D printed yet')+` · last plate ${esc(o.last_plate)}`:'➖ Not in the print plan'}<br>${o.label=='print'?'Label uploaded, not printed'+(o.pdf?'':': upload it again to print'):'Label not uploaded yet'}</span>${o.pdf?`<button class="go1" data-i="${i}">🖨️ Print</button>`:''}</div><div class="err" id="ue${i}"></div></div>`}).join('')
+  +`<div class="r m"><span>${o.ready?'✅ Product ready':o.plates_left?(o.printing?'🖨️ 3D printing now':'🕒 Not 3D printed yet')+` · last plate ${esc(o.last_plate)}`:'➖ Not in the print plan'}<br>${o.label=='print'?'Label uploaded, not printed'+(o.pdf?'':': upload it again to print'):'Label not uploaded yet'}</span>${o.pdf?`<button class="go1" data-i="${i}">🖨️ Print</button>`:''}</div><div class="err">${esc(uerr[o.order]||'')}</div></div>`}).join('')
   +`<p class="m">Orders updated ${tm(j.updated)||'never'} (every 30 min).</p>`;
  up.querySelectorAll('.cp').forEach(b=>b.onclick=async()=>{const id=j.orders[b.dataset.i].order;
   try{await navigator.clipboard.writeText(id)}catch(e){const s=getSelection();s.selectAllChildren(b.previousElementSibling);document.execCommand('copy');s.removeAllRanges()}
   b.textContent='Copied ✓';b.classList.add('ok');setTimeout(()=>{b.textContent='Copy ID';b.classList.remove('ok')},2000)});
- up.querySelectorAll('.go1').forEach(b=>b.onclick=async()=>{const o=j.orders[b.dataset.i];b.disabled=true;b.textContent='Sending…';
+ up.querySelectorAll('.go1').forEach(b=>b.onclick=async()=>{const o=j.orders[b.dataset.i];b.disabled=true;b.textContent='Sending…';sending++;delete uerr[o.order];
   const fd=new FormData();fd.append('pdf',o.pdf);fd.append('labels',o.idx);
-  try{const r=await fetch('api/print',{method:'POST',body:fd});const k=await r.json();if(!r.ok)throw new Error(k.detail||r.status);b.textContent='Sent ✓';setTimeout(unprinted,1500)}
-  catch(e){document.getElementById('ue'+b.dataset.i).textContent='Print failed: '+e.message;b.disabled=false;b.textContent='🖨️ Print'}})}
-unprinted();document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!up.querySelector('.go1:disabled'))unprinted()});
+  try{const r=await fetch('api/print',{method:'POST',body:fd});const k=await r.json();if(!r.ok)throw new Error(k.detail||r.status);b.textContent='Sent ✓'}
+  catch(e){uerr[o.order]='Print failed: '+e.message;b.textContent='Not sent'}
+  if(!--sending)setTimeout(unprinted,1000)})}
+unprinted();document.addEventListener('visibilitychange',()=>{if(!document.hidden)unprinted()});
 </script></body></html>

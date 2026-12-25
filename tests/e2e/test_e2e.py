@@ -256,6 +256,7 @@ def test_converter_escapes_server_values(page, server):
 def test_scan_shows_product_qty_variant(page, server):
     seed(server, {synth.AMZ_AWB: AMZ, synth.FK_AWB: FK},
          {synth.AMZ_AWB: {'shipby': '2026-12-16'}}, images=['SKU-PS5-SLIM-HEX-BLACK'])
+    page.clock.set_fixed_time('2026-12-16T10:00:00')
     page.goto(server.url + '/scan')
     check(page, synth.AMZ_AWB)
     expect(page.locator('#banner')).to_have_text('✓ Amazon order')
@@ -265,7 +266,7 @@ def test_scan_shows_product_qty_variant(page, server):
     expect(page.locator('#res')).to_contain_text('Hexagon Stand for PS5 Slim, Black')
     expect(page.locator('#res')).to_contain_text('SKU-PS5-SLIM-HEX-BLACK')
     expect(page.locator('#res')).to_contain_text(f'Order {synth.AMZ_ORDER} · AWB {synth.AMZ_AWB}')
-    expect(page.locator('#disp')).to_contain_text('Dispatch: ')
+    expect(page.locator('#disp')).to_have_text('🚚 Dispatch: TODAY')
     img = page.locator('#res img')
     expect(img).to_have_attribute('src', 'img/SKU-PS5-SLIM-HEX-BLACK.jpg')
     page.wait_for_function("document.querySelector('#res img').naturalWidth > 0")
@@ -382,3 +383,19 @@ def test_unprinted_print_button(page, server):
     btn.click()
     expect(btn).to_have_text('Sent ✓')
     assert len(sent) == 1 and 'name="labels"\r\n\r\n1\r\n' in sent[0]
+
+
+def test_unprinted_print_failure_keeps_the_row(page, server):
+    day = time.strftime('%Y-%m-%d', time.localtime(time.time() + 86400))
+    o = {'channel': 'Flipkart', 'mkt': 'APPROVED', 'shipby': day}
+    seed(server, {}, {'orders': {synth.AMZ_ORDER: o, synth.FK_ORDER: o}})
+    page.goto(server.url + '/')
+    page.set_input_files('#f', files=[{'name': 'mixed.pdf', 'mimeType': 'application/pdf', 'buffer': synth.mixed_pdf()}])
+    page.click('#go')
+    expect(page.locator('#up .go1')).to_have_count(2)
+    page.route('**/api/print', lambda r: r.fulfill(status=502, json={'detail': 'Printer: offline'}))
+    row = page.locator('#up .o', has_text=synth.FK_ORDER)
+    row.locator('.go1').click()
+    expect(row.locator('.err')).to_have_text('Print failed: Printer: offline')
+    expect(row.locator('.go1')).to_be_enabled()
+    expect(page.locator('#up .err', has_text='Print failed')).to_have_count(1)
