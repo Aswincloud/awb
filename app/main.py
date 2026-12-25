@@ -59,7 +59,7 @@ def data():
     orders = enrich_orders()
     out = {}
     for awb, r in store.items():
-        r = {**r, **order_fields(orders.get(r.get('order', '')))}
+        r = {**r, **order_fields(orders.get(awb)), **order_fields(orders.get(r.get('order', '')))}
         r['dispatch'] = r.get('ship_date') or r.get('shipby', '')
         for it in r.get('items', []):
             it['image'] = image_for(it['sku'])
@@ -336,6 +336,69 @@ def api_status(q: str):
                     'packed': max(packed) if packed else None,
                     'cancel_scanned': any(x.get('status') == 'cancelled' for x in sc)})
     return {'updated': (load(ENRICH, {}).get('updated') or 0) * 1000 or None, 'results': res}
+
+
+@app.get('/api/unprinted')
+def api_unprinted():
+    """Open orders whose shipping label has not been printed yet, earliest dispatch first.
+    label='upload': its PDF has not been uploaded here; 'print': uploaded, not sent to the printer
+    ('pdf' + 'idx' are what /api/print needs, '' when the PDF is gone)."""
+    store, orders = load(STORE, {}), enrich_orders()
+    prints = read_jsonl(PRINTS)
+    log_start = min((x.get('ts', 0) for x in prints), default=0) / 1000
+    printed = {a for x in prints if x.get('what') != 'invoices' for a in x.get('awbs') or []}
+    packed_awb, packed_order = set(), {}
+    for x in read_scans():
+        if x.get('status') in ('packed', 'dup'):
+            packed_awb.add(x.get('awb'))
+            packed_order[x.get('order')] = max(x.get('ts', 0), packed_order.get(x.get('order'), 0))
+    by_order = {}
+    for awb, r in store.items():
+        by_order.setdefault(r.get('order'), []).append({**r, 'awb': awb})
+    old = time.strftime('%Y-%m-%d', time.gmtime(time.time() - 7 * 86400))
+    res = []
+    for oid, e in orders.items():
+        mkt = e.get('mkt') or ''
+        if (not mkt or mkt.startswith('Pending') or e.get('cancelled') or e.get('dispatched') or e.get('delivered')
+                or (e.get('shipby') or '9999') < old):
+            continue
+        labels, since = by_order.get(oid, []), 0
+        if e.get('reopened') and e.get('shipby'):
+            # a new shipment on an order that already shipped once: the first shipment's label and scan don't count
+            since = time.mktime(time.strptime(e['shipby'], '%Y-%m-%d')) - 7 * 86400
+            labels = [r for r in labels if r.get('added', 0) >= since]
+        awbs = {r['awb'] for r in labels}
+        if awbs & printed or awbs & packed_awb or packed_order.get(oid, 0) / 1000 > since:
+            continue
+        r = max(labels, key=lambda r: r.get('added', 0), default=None)
+        if r and r.get('added', 0) < log_start:  # uploaded before prints were logged: unknown, so not listed
+            continue
+        pdf, idx = label_pdf(r['awb']) if r else ('', None)
+        items = (r or {}).get('items') or e.get('order_items') or []
+        ship_date = (r or {}).get('ship_date') or ''
+        pr = e.get('print') or []
+        todo = [x for x in pr if x.get('status') in ('planned', 'printing')]
+        res.append({'order': oid, 'channel': e.get('channel', ''), 'cod': bool(e.get('cod')),
+                    'dispatch': ship_date or e.get('shipby', ''), 'reopened': bool(e.get('reopened')),
+                    'items': [{'sku': i.get('sku') or '', 'qty': i.get('qty'), 'title': i.get('variant') or i.get('title') or '',
+                               'image': image_for(i.get('sku') or '')} for i in items],
+                    'label': 'print' if r else 'upload', 'awb': r['awb'] if r else '', 'pdf': pdf, 'idx': idx,
+                    'ready': not todo and bool(pr or e.get('ready_stock')),
+                    'printing': any(x['status'] == 'printing' for x in todo),
+                    'plates_left': len(todo), 'last_plate': f"{todo[-1].get('day', '')}, {todo[-1].get('time', '')}" if todo else ''})
+    res.sort(key=lambda o: (o['dispatch'] or '9999', o['order']))
+    return JSONResponse({'updated': (load(ENRICH, {}).get('updated') or 0) * 1000 or None, 'orders': res},
+                        headers={'Cache-Control': 'no-store'})
+
+
+def label_pdf(awb):
+    """(pdf name, label index) of the newest converted PDF that holds this AWB's label, for /api/print."""
+    for side in sorted(OUT.glob('labels-4x6-*.json'), reverse=True):
+        meta = load(side, {})
+        awbs = meta.get('awbs') or []
+        if awb in awbs and meta.get('groups') and side.with_suffix('.pdf').exists():
+            return side.with_suffix('.pdf').name, awbs.index(awb)
+    return '', None
 
 
 app.mount('/', StaticFiles(directory=STATIC), name='static')
