@@ -384,9 +384,10 @@ def test_live_scan_finds_label_converted_after_page_opened(page, server):
     fake_camera(page)
     page.goto(server.url + '/scan')
     expect(page.locator('#st')).to_contain_text('1 labels loaded')
-    seed(server, {synth.AMZ_AWB: AMZ, 'AM110086445IN': {**AMZ, 'awb': 'AM110086445IN'}})
-    see(page, 'AM110086445IN')
-    expect(page.locator('#banner')).to_have_text('✓ Amazon order')
+    seed(server, {synth.AMZ_AWB: AMZ, 'AM110086445IN': {**AMZ, 'awb': 'AM110086445IN', 'order': '405-0000000-0000001'}})
+    see(page, '405-0000000-0000001')  # an order id is not AWB-shaped, so only the timed list reload can find it
+    expect(page.locator('#st')).to_contain_text('not an AWB in the list')
+    expect(page.locator('#banner')).to_have_text('✓ Amazon order', timeout=10000)
 
 
 def test_live_scan_names_other_codes_and_prefers_known_awb(page, server):
@@ -399,3 +400,4 @@ def test_live_scan_names_other_codes_and_prefers_known_awb(page, server):
     expect(page.locator('#banner')).to_have_count(0)
     see(page, '8901234567890', synth.AMZ_AWB)  # an EAN next to the AWB must not win
     expect(page.locator('#banner')).to_have_text('✓ Amazon order')
+    expect(page.locator('#st')).to_contain_text('Point at the AWB barcode')  # earlier message cleared
