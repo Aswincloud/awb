@@ -347,3 +347,55 @@ def test_converter_hides_unknown_printer_status(page, server):
     page.click('#go')
     expect(page.locator('#pr')).to_be_enabled()
     expect(page.locator('#pst')).to_be_hidden()
+
+
+# ---------- Pack Check (live camera, faked) ----------
+
+def fake_camera(page):
+    """A camera and BarcodeDetector that 'see' window.__codes."""
+    page.add_init_script("""
+      window.__codes = [];
+      window.BarcodeDetector = class { async detect() { return window.__codes.map(c => ({rawValue: c})) } };
+      const track = {stop() {}, getSettings: () => ({}), getCapabilities: () => ({}), applyConstraints: async () => {}};
+      Object.defineProperty(navigator, 'mediaDevices', {value: {
+        getUserMedia: async () => ({getVideoTracks: () => [track]}), enumerateDevices: async () => []}});
+      Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', {set() {}, get() { return null }});
+      HTMLMediaElement.prototype.play = async () => {};
+    """)
+
+
+def see(page, *codes):
+    page.evaluate('c => { window.__codes = c }', list(codes))
+
+
+def test_live_scan_shows_unknown_speed_post_and_meesho_awbs(page, server):
+    seed(server, {synth.AMZ_AWB: AMZ})
+    fake_camera(page)
+    page.goto(server.url + '/scan')
+    expect(page.locator('#st')).to_contain_text('1 labels loaded')
+    for code in ('AM110086442IN', '1490845036486864'):
+        see(page, code)
+        expect(page.locator('#banner')).to_have_text('NOT FOUND')
+        expect(page.locator('#res')).to_contain_text(code)
+
+
+def test_live_scan_finds_label_converted_after_page_opened(page, server):
+    seed(server, {synth.AMZ_AWB: AMZ})
+    fake_camera(page)
+    page.goto(server.url + '/scan')
+    expect(page.locator('#st')).to_contain_text('1 labels loaded')
+    seed(server, {synth.AMZ_AWB: AMZ, 'AM110086445IN': {**AMZ, 'awb': 'AM110086445IN'}})
+    see(page, 'AM110086445IN')
+    expect(page.locator('#banner')).to_have_text('✓ Amazon order')
+
+
+def test_live_scan_names_other_codes_and_prefers_known_awb(page, server):
+    seed(server, {synth.AMZ_AWB: AMZ})
+    fake_camera(page)
+    page.goto(server.url + '/scan')
+    expect(page.locator('#st')).to_contain_text('1 labels loaded')
+    see(page, 'SErtQ_001_v')
+    expect(page.locator('#st')).to_contain_text('Read “SErtQ_001_v”: not an AWB in the list')
+    expect(page.locator('#banner')).to_have_count(0)
+    see(page, '8901234567890', synth.AMZ_AWB)  # an EAN next to the AWB must not win
+    expect(page.locator('#banner')).to_have_text('✓ Amazon order')
