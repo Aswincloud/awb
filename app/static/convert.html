@@ -32,7 +32,7 @@ label.c{display:block;margin-top:12px;font-size:15px}
 <form class="srch" id="sf"><input id="sq" placeholder="🔎 Order ID or AWB: check status" autocomplete="off"><button>Check</button></form>
 <div id="sres"></div>
 <section class="up" id="up" hidden></section>
-<div class="drop" id="drop">Tap to choose, or drop, the Amazon / Flipkart label PDFs<br><span class="m" id="fl">No file chosen</span></div>
+<div class="drop" id="drop">Tap to choose, or drop, the Amazon / Flipkart / Meesho label PDFs<br><span class="m" id="fl">No file chosen</span></div>
 <input type="file" id="f" accept="application/pdf,.pdf" multiple hidden>
 <button id="go" disabled>Convert</button>
 <div id="out"></div>
@@ -122,12 +122,12 @@ function card(o){const st=(ok,txt)=>`${ok===true?'✅':ok===false?'⏳':ok}${txt
   +row('Packed',o.packed?st(true,'Scanned '+tm(o.packed)):st(false,'Not scanned in Pack Check'))
   +row(o.pickup?'Pickup date':'Dispatch by',dd?`<span class="tag ${dd.c}">${esc(dd.t)}</span>${o.pickup&&o.shipby&&o.shipby!==o.pickup?' <span class="m">(ship-by '+esc(o.shipby)+')</span>':''}`:'<span class="m">unknown</span>')
   +row('Dispatched',o.delivered?st(true,'Delivered'):o.dispatched?st(true,'Handed to courier'):o.cancelled?st('➖','Cancelled'):st(false,'Not picked up yet'))
-  +row(o.channel=='Flipkart'?'Flipkart status':'Amazon status',`<span class="m">${esc(o.mkt||'unknown')}</span>`)+'</ul></div>';
+  +row(esc(o.channel||'Marketplace')+' status',`<span class="m">${esc(o.mkt||'unknown')}</span>`)+'</ul></div>';
  return h}
 document.getElementById('sf').onsubmit=async e=>{e.preventDefault();const q=document.getElementById('sq').value.trim();if(!q){sres.innerHTML='';return}
  sres.innerHTML='<p class="m">Checking…</p>';
  try{const r=await fetch('api/status?q='+encodeURIComponent(q));const j=await r.json();if(!r.ok)throw new Error(j.detail||r.status);
-  sres.innerHTML=j.results.length?j.results.map(card).join('')+`<p class="m">Order status from Amazon / Flipkart and the print plan, updated ${tm(j.updated)||'never'} (every 30 min).</p>`:`<p class="warn">No order found for “${esc(q)}”.</p>`}
+  sres.innerHTML=j.results.length?j.results.map(card).join('')+`<p class="m">Order status from Amazon / Flipkart / Meesho and the print plan, updated ${tm(j.updated)||'never'} (every 30 min).</p>`:`<p class="warn">No order found for “${esc(q)}”.</p>`}
  catch(x){sres.innerHTML=`<p class="err">${esc(x.message)}</p>`}};
 // Open orders whose label is not printed yet (GET /api/unprinted)
 const up=document.getElementById('up');

@@ -4,6 +4,7 @@ Handles:
   * Amazon Easy Ship A4 PDFs: pages alternate [label image page, invoice page].
     The label is a 2:3 raster image (already 4x6 shaped) placed on A4.
   * Flipkart A4 PDFs: label in the top part of each page, Tax Invoice below.
+  * Meesho A4 PDFs: label in the top part of each page, TAX INVOICE below.
   * Anything else: the whole page is fitted onto 4x6 (so nothing is lost).
 """
 import re
@@ -47,6 +48,8 @@ def classify(page):
         return 'fk'
     if 'Order Number:' in t and 'Tax Invoice' in t:
         return 'amz_inv'
+    if 'Customer Address' in t and 'Product Details' in t and re.search(r'\b\d{15,20}_\d+\b', t):
+        return 'meesho'
     if len(t.strip()) < 5 and page.get_images():
         return 'amz_label'
     return 'other'
@@ -200,6 +203,73 @@ def parse_flipkart(page, label_rect, cut):
             'channel': 'Flipkart', 'cod': cod, 'items': items}
 
 
+MEESHO_AWB_RE = r'^(?=.*\d)[A-Z0-9]{8,25}$'
+
+
+def meesho_cut(page):
+    """Top edge of the invoice: the 'TAX INVOICE' title bar under the label."""
+    heads = [w for w in page.get_text('words') if w[4] == 'INVOICE']
+    if not heads:
+        return page.rect.height
+    y = min(w[1] for w in heads)
+    # the title sits inside a box whose top line is the label's bottom edge
+    lines = [d['rect'].y0 for d in page.get_drawings() if d['rect'].width > page.rect.width / 2 and y - 12 <= d['rect'].y0 <= y + 2]
+    return min(lines, default=y - 2)
+
+
+def _column(words, x0, x1, y0, y1):
+    """Words inside a table cell, in reading order."""
+    ws = [w for w in words if w[0] >= x0 - 3 and w[0] < x1 - 3 and w[1] >= y0 - 2 and w[1] < y1 - 2]
+    return [w[4] for w in sorted(ws, key=lambda w: (round(w[1]), w[0]))]
+
+
+def meesho_titles(words, page, cut):
+    """Product names from the invoice table, one per row (without the 'Other Charges' row)."""
+    ws = [w for w in words if w[1] >= cut]
+    desc = next((w for w in ws if w[4] == 'Description'), None)
+    hsn = next((w for w in ws if w[4] == 'HSN'), None)
+    if not desc or not hsn:
+        return []
+    ys = sorted({round(d['rect'].y0) for d in page.get_drawings()
+                 if d['rect'].height < 1 and d['rect'].x0 < hsn[0] and d['rect'].y0 > desc[3]})
+    out, top = [], desc[3]
+    for y in ys:
+        t = ' '.join(_column(ws, desc[0], hsn[0], top, y))
+        top = y
+        if t.startswith(('Other Charges', 'Total')):
+            break
+        if t:
+            out.append(re.sub(r'\s+-\s+Free Size$', '', t))
+    return out
+
+
+def parse_meesho(page, cut):
+    words = page.get_text('words')
+    label = [w for w in words if w[1] < cut]
+    t = page.get_text(clip=fitz.Rect(0, 0, page.rect.width, cut))
+    # the AWB is printed above its barcode, as the last line before the product table
+    m = re.search(r'(?m)^\s*([A-Z0-9]{8,25})\s*\n\s*Product Details', t)
+    awb = m.group(1) if m and re.match(MEESHO_AWB_RE, m.group(1)) else ''
+    awb = awb or _decode(page, fitz.Rect(0, 0, page.rect.width, cut), MEESHO_AWB_RE)
+    items, order = [], ''
+    sku_head = max((w for w in label if w[4] == 'SKU'), key=lambda w: w[1], default=None)
+    head = {w[4]: w for w in label if sku_head and abs(w[1] - sku_head[1]) < 3}  # the table's header row only
+    rows = sorted((w for w in label if re.fullmatch(r'\d{15,20}_\d+', w[4])), key=lambda w: w[1])
+    if rows:
+        order = rows[0][4].split('_')[0]
+    if rows and {'SKU', 'Size', 'Qty', 'Color'} <= set(head):
+        for i, r in enumerate(rows):
+            y0, y1 = r[1], rows[i + 1][1] if i + 1 < len(rows) else cut
+            cell = lambda a, b: _column(label, head[a][0], head[b][0], y0, y1)
+            qty = next((int(x) for x in cell('Qty', 'Color') if x.isdigit()), 1)
+            items.append({'sku': ''.join(cell('SKU', 'Size')), 'qty': qty, 'title': ''})  # a long SKU wraps
+    titles = meesho_titles(words, page, cut)
+    if len(titles) == len(items):
+        for it, title in zip(items, titles):
+            it['title'] = title[:120]
+    return {'awb': awb, 'order': order, 'channel': 'Meesho', 'cod': bool(re.search(r'\bCOD\b', t)), 'items': items}
+
+
 def content_rect(page, clip=None):
     """Tight box around everything printed inside clip (drops the empty A4 margins)."""
     clip = fitz.Rect(clip or page.rect)
@@ -230,11 +300,14 @@ def convert(pdf_bytes):
         p = out.new_page(width=W, height=H)
         p.show_pdf_page(p.rect, src, pno, clip=clip, keep_proportion=True, rotate=rotate)
 
-    def invoice4x6(pno, clip=None):
+    def fit4x6(pno, clip, kind):
         r = content_rect(src[pno], clip)
         upright = min(W / r.width, H / r.height)
         sideways = min(W / r.height, H / r.width)
-        page4x6(pno, r, rotate=90 if sideways > upright * 1.1 else 0, kind='invoice')
+        page4x6(pno, r, rotate=90 if sideways > upright * 1.1 else 0, kind=kind)
+
+    def invoice4x6(pno, clip=None):
+        fit4x6(pno, clip, 'invoice')
         stats['invoices'] += 1
 
     for pno, page in enumerate(src):
@@ -259,6 +332,13 @@ def convert(pdf_bytes):
             stats['labels'] += 1
             records.append(parse_flipkart(page, rect, cut))
             invoice4x6(pno, fitz.Rect(0, cut, page.rect.width, page.rect.height))
+        elif kind == 'meesho':
+            cut = meesho_cut(page)
+            fit4x6(pno, fitz.Rect(0, 0, page.rect.width, cut), 'label')
+            stats['labels'] += 1
+            records.append(parse_meesho(page, cut))
+            if cut < page.rect.height:
+                invoice4x6(pno, fitz.Rect(0, cut, page.rect.width, page.rect.height))
         else:
             page4x6(pno, kind='other')
             stats['other'] += 1

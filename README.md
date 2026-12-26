@@ -1,8 +1,8 @@
 # awb.aswincloud.com
 
-Two tools for packing Amazon / Flipkart orders, LAN + Tailscale only.
+Two tools for packing Amazon / Flipkart / Meesho orders, LAN + Tailscale only.
 
-* `/` (also `/convert`) **PDF → 4×6**: upload Amazon Easy Ship or Flipkart label PDFs (A4) and get
+* `/` (also `/convert`) **PDF → 4×6**: upload Amazon Easy Ship, Flipkart or Meesho label PDFs (A4) and get
   one 4×6 PDF for the Helett H30C Lite thermal printer: each label followed by its invoice
   (cropped; wide invoices rotated sideways). **Print** sends it straight to the printer;
   untick "Print invoices too" to print only the labels.

@@ -28,9 +28,10 @@ def mixed():
     (lambda d: synth.add_amazon_label(d, synth.AMZ_AWB), 'amz_label'),
     (lambda d: synth.add_amazon_invoice(d, synth.AMZ_ORDER, synth.AMZ_ITEMS), 'amz_inv'),
     (lambda d: synth.add_flipkart_page(d, synth.FK_AWB, synth.FK_ORDER, synth.FK_ITEMS), 'fk'),
+    (lambda d: synth.add_meesho_page(d, synth.MSH_AWB, synth.MSH_ORDER, synth.MSH_ITEMS), 'meesho'),
     (lambda d: synth.add_unknown_page(d), 'other'),
     (lambda d: d.new_page(), 'other'),  # blank page: no text, no image
-], ids=['amazon-label', 'amazon-invoice', 'flipkart', 'unknown', 'blank'])
+], ids=['amazon-label', 'amazon-invoice', 'flipkart', 'meesho', 'unknown', 'blank'])
 def test_classify(build, kind):
     doc = fitz.open()
     build(doc)
@@ -128,6 +129,31 @@ def test_flipkart(cod):
         'awb': synth.FK_AWB, 'order': synth.FK_ORDER, 'channel': 'Flipkart', 'cod': cod,
         'items': [{'sku': 'PS5-PRO-STAND-DPURPLE-01', 'qty': 3, 'title': 'Stand for PS5 Pro',
                    'variant': 'Pro stand · DARK PURPLE'}]}]
+
+
+@pytest.mark.parametrize('cod', [True, False])
+def test_meesho(cod):
+    pdf, recs, st = labels.convert(synth.meesho_pdf([(synth.MSH_AWB, synth.MSH_ORDER, synth.MSH_ITEMS, cod),
+                                                     ('VL0081234567890', '223456789012345678', synth.MSH_ITEMS[:1], cod)]))
+    assert st['kinds'] == ['label', 'invoice'] * 2 and st['other'] == 0
+    r = recs[0]
+    assert (r['awb'], r['order'], r['channel'], r['cod']) == (synth.MSH_AWB, synth.MSH_ORDER, 'Meesho', cod)
+    assert [(i['sku'], i['title'], i['qty']) for i in r['items']] == synth.MSH_ITEMS
+    assert (recs[1]['awb'], recs[1]['order'], len(recs[1]['items'])) == ('VL0081234567890', '223456789012345678', 1)
+    out = fitz.open(stream=pdf, filetype='pdf')
+    # the label part carries the readable barcode and no invoice; the invoice part no address label
+    assert 'Customer Address' in out[0].get_text() and 'TAX INVOICE' not in out[0].get_text()
+    assert 'TAX INVOICE' in out[1].get_text() and 'Customer Address' not in out[1].get_text()
+    assert labels._decode(out[0], out[0].rect) == synth.MSH_AWB
+
+
+def test_meesho_awb_falls_back_to_the_barcode():
+    doc = fitz.open()
+    p = synth.add_meesho_page(doc, synth.MSH_AWB, synth.MSH_ORDER, synth.MSH_ITEMS)
+    p.add_redact_annot(fitz.Rect(345, 208, 500, 229))
+    p.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
+    assert synth.MSH_AWB not in p.get_text()
+    assert labels.parse_meesho(p, labels.meesho_cut(p))['awb'] == synth.MSH_AWB
 
 
 def test_wide_invoice_is_rotated():

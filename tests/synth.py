@@ -124,6 +124,61 @@ def flipkart_pdf(pages):
     return doc.tobytes()
 
 
+def add_meesho_page(doc, awb, order, items, cod=False):
+    """items: [(sku, title, qty)]. Wide label on top, TAX INVOICE below, like Meesho's supplier panel."""
+    page = doc.new_page(width=A4[0], height=A4[1])
+    line = lambda *p: page.draw_line(p[:2], p[2:], color=(0, 0, 0), width=1)
+    put(page, 19, 30, 'Customer Address')
+    put(page, 19, 48, 'Test Customer')
+    put(page, 19, 64, '1 Example Road, Testville, 500001')
+    put(page, 261, 30, 'COD: Check the payable amount on the app' if cod else 'Prepaid: Do not collect cash')
+    put(page, 265, 65, 'Test Courier', 12)
+    put(page, 265, 90, 'Pickup')
+    put(page, 265, 194, '500001,1234567')
+    put(page, 353, 225, awb)
+    bm = memoryview(zxingcpp.write_barcode(zxingcpp.BarcodeFormat.Code128, awb, width=560, height=90))
+    buf = io.BytesIO()
+    Image.frombytes('L', (bm.shape[1], bm.shape[0]), bm.tobytes()).save(buf, 'PNG')
+    page.insert_image(fitz.Rect(285, 232, 564, 278), stream=buf.getvalue(), keep_proportion=False)
+    put(page, 20, 305, 'Product Details')
+    for x, h in ((19, 'SKU'), (203, 'Size'), (298, 'Qty'), (345, 'Color'), (439, 'Order No.')):
+        put(page, x, 324, h)
+    y = 340
+    for n, (sku, title, qty) in enumerate(items, 1):
+        # a long SKU wraps in its cell
+        for k, part in enumerate([sku[i:i + 30] for i in range(0, len(sku), 30)]):
+            put(page, 19, y + 11 * k, part)
+        put(page, 203, y, 'Free Size')
+        put(page, 298, y, str(qty))
+        put(page, 345, y, 'Multi')
+        put(page, 439, y, f'{order}_{n}')
+        y += 11 * (1 + (len(sku) - 1) // 30) + 5
+    line(12, y, 583, y)
+    put(page, 250, y + 15, 'TAX INVOICE')
+    put(page, 480, y + 15, 'Original For Recipient', 6)
+    put(page, 19, y + 40, 'BILL TO / SHIP TO')
+    put(page, 230, y + 40, f'Purchase Order No. {order}')
+    y += 110
+    put(page, 19, y, 'Description')
+    put(page, 131, y, 'HSN')
+    put(page, 176, y, 'Qty Gross Amount Discount Taxable Value Taxes Total')
+    for title, qty in [(f'{t} - Free Size', q) for _, t, q in items] + [('Other Charges', 'NA'), ('Total', '')]:
+        put(page, 19, y + 18, title, 5)
+        put(page, 131, y + 18, '950510')
+        put(page, 176, y + 18, str(qty))
+        y += 26
+        line(16, y, 129, y)
+    return page
+
+
+def meesho_pdf(pages):
+    """pages: [(awb, order, items, cod)]."""
+    doc = fitz.open()
+    for awb, order, items, cod in pages:
+        add_meesho_page(doc, awb, order, items, cod)
+    return doc.tobytes()
+
+
 def add_unknown_page(doc, text='Packing slip: nothing to see here, just plain text.'):
     page = doc.new_page(width=A4[0], height=A4[1])
     put(page, 40, 80, text, 12)
@@ -146,6 +201,11 @@ AMZ_ITEMS = [
 FK_AWB = 'FMPC1234567890'
 FK_ORDER = 'OD123456789012345678'
 FK_ITEMS = [('PS5-PRO-STAND-DPURPLE-01', 'Stand for PS5 Pro', 3)]
+
+MSH_AWB = '9876543210987654'
+MSH_ORDER = '123456789012345678'
+MSH_ITEMS = [('SKU-TEST-SLEIGH', 'Toy Sleigh with Two Deer', 1),
+             ('SKU-TEST-VERY-LONG-NAME-GOLD-15CM-IDOL', 'Gold Idol', 2)]
 
 
 def mixed_pdf():
