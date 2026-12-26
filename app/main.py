@@ -11,6 +11,7 @@ DATA = Path(os.environ.get('DATA', '/data'))
 STORE, ENRICH = DATA / 'awb.json', DATA / 'enrich.json'
 IMG, OUT = DATA / 'img', DATA / 'out'
 SCANS = DATA / 'scans.jsonl'
+PRINTS = DATA / 'prints.jsonl'
 for d in (IMG, OUT):
     d.mkdir(parents=True, exist_ok=True)
 STATIC = Path(__file__).parent / 'static'
@@ -33,6 +34,8 @@ def safe(sku):
 def image_for(sku):
     """img/<SKU>.jpg, else the longest known SKU that is a prefix of this one
     (Flipkart adds -01 etc.), else ''."""
+    if not sku:
+        return ''
     names = {p.stem: p.name for p in IMG.glob('*.jpg')}
     s = safe(sku)
     if s in names:
@@ -55,15 +58,42 @@ def convert_page():
 @app.get('/data.json')
 def data():
     store = load(STORE, {})
-    enrich = load(ENRICH, {})
+    orders = enrich_orders()
     out = {}
     for awb, r in store.items():
-        r = {**r, **enrich.get(awb, {}), **enrich.get(r.get('order', ''), {})}
+        r = {**r, **order_fields(orders.get(awb)), **order_fields(orders.get(r.get('order', '')))}
+        r['dispatch'] = r.get('ship_date') or r.get('shipby', '')
         for it in r.get('items', []):
             it['image'] = image_for(it['sku'])
         out[awb] = r
     return JSONResponse({'built': time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime()), 'awb': out},
                         headers={'Cache-Control': 'no-store'})
+
+
+def enrich_orders():
+    """enrich.json, written every 30 min by the agent (scripts/awb_enrich.py): {"updated": ts,
+    "orders": {order_id: {channel, shipby, cancelled, cod, mkt, dispatched, delivered, print: [...]}}}.
+    An older flat {id: fields} file still works."""
+    e = load(ENRICH, {})
+    return e.get('orders', e) if isinstance(e, dict) else {}
+
+
+def order_fields(o):
+    """The enrich fields the scanner needs, merged into a label record."""
+    if not o:
+        return {}
+    f = {k: o[k] for k in ('shipby', 'cod') if o.get(k) not in (None, '')}
+    if 'cancelled' in o:
+        f['cancelled'] = bool(o['cancelled'])
+    return f
+
+
+def shipment_start(e):
+    """Unix time from which labels, prints and scans belong to the order's current shipment. 0 = all of
+    them, except on an order that already shipped once and got a new shipment ('reopened')."""
+    if e.get('reopened') and e.get('shipby'):
+        return time.mktime(time.strptime(e['shipby'], '%Y-%m-%d')) - 7 * 86400
+    return 0
 
 
 @app.post('/api/convert')
@@ -92,7 +122,7 @@ async def api_convert(files: list[UploadFile] = File(...)):
         store = load(STORE, {})
         for r in allrec:
             if r['awb']:
-                r['added'] = now
+                r['added'], r['logged'] = now, True  # logged: its prints are recorded in PRINTS
                 store[r['awb']] = r
         store = {k: v for k, v in store.items() if now - v.get('added', now) < KEEP_DAYS * 86400}
         STORE.write_text(json.dumps(store, ensure_ascii=False))
@@ -102,7 +132,9 @@ async def api_convert(files: list[UploadFile] = File(...)):
     # Unique per conversion and never overwritten, so a PDF and its page-kinds sidecar
     # always belong together (two conversions in the same second used to collide).
     name = time.strftime('labels-4x6-%Y%m%d-%H%M%S-', time.localtime(now)) + os.urandom(3).hex() + '.pdf'
-    (OUT / name).with_suffix('.json').write_text(json.dumps({'kinds': kinds, 'groups': groups}))
+    (OUT / name).with_suffix('.json').write_text(json.dumps({'kinds': kinds, 'groups': groups,
+                                                            'awbs': [r['awb'] for r in allrec],
+                                                            'orders': [r['order'] for r in allrec]}))
     (OUT / name).write_bytes(merged.tobytes(garbage=3, deflate=True))
     missing = sorted({it['sku'] for r in allrec for it in r['items'] if not image_for(it['sku'])})
     return {'pdf': 'out/' + name, 'stats': stats, 'missing_images': missing,
@@ -173,6 +205,13 @@ def api_print(pdf: str = Form(...), invoices: bool = Form(True), labels: str = F
         job = printer.send(data, job_name=p.name)
     except Exception as e:
         raise HTTPException(502, f'Printer: {e}')
+    awbs, ords = meta.get('awbs') or [], meta.get('orders') or []
+    if labels.strip():
+        awbs, ords = ([x[n] for n in sorted(sel) if n < len(x)] for x in (awbs, ords))
+    what = 'both' if invoices and print_labels else 'labels' if print_labels else 'invoices'
+    with lock, PRINTS.open('a') as f:
+        f.write(json.dumps({'ts': int(time.time() * 1000), 'pdf': p.name, 'what': what,
+                            'awbs': [a for a in awbs if a], 'orders': [o for o in ords if o]}) + '\n')
     return {'job': job, 'pages': pages}
 
 
@@ -254,6 +293,131 @@ def read_scans():
 def api_scans(since: int = 0):
     """Scans with ts (ms) >= since, oldest first."""
     return sorted((r for r in read_scans() if r.get('ts', 0) >= since), key=lambda r: r.get('ts', 0))
+
+
+def read_jsonl(p):
+    out = []
+    try:
+        for line in p.read_text().splitlines():
+            try:
+                out.append(json.loads(line))
+            except Exception:
+                pass
+    except FileNotFoundError:
+        pass
+    return out
+
+
+@app.get('/api/status')
+def api_status(q: str):
+    """Everything known about the orders matching q (order id, part of one, or an AWB):
+    3D print plates, label uploaded / printed, packed (scanned), marketplace status, dispatch."""
+    q = re.sub(r'\s', '', q).upper()
+    if len(q) < 4:
+        raise HTTPException(400, 'Type at least 4 characters of the order ID or AWB')
+    store, orders = load(STORE, {}), enrich_orders()
+    hit = lambda oid: oid and (oid.upper() == q or (len(q) >= 5 and q in oid.upper()))
+    ids = [o for o in orders if hit(o)]
+    for awb, r in store.items():
+        o = r.get('order') or ''
+        if (awb == q or (len(q) >= 8 and awb.endswith(q)) or hit(o)) and (o or awb) not in ids:
+            ids.append(o or awb)
+    scans, prints = read_scans(), read_jsonl(PRINTS)
+    res = []
+    for oid in ids[:10]:
+        e = orders.get(oid, {})
+        since = shipment_start(e)
+        labels = [r for a, r in store.items() if (r.get('order') == oid or a == oid) and r.get('added', 0) >= since]
+        awbs = {r['awb'] for r in labels if r.get('awb')}
+        sc = [x for x in scans if x.get('ts', 0) / 1000 >= since
+              and (x.get('awb') in awbs or (x.get('order') and x.get('order') == oid))]
+        packed = [x['ts'] for x in sc if x.get('status') in ('packed', 'dup')]
+        pr = [x['ts'] for x in prints if awbs & set(x.get('awbs') or [])
+              and x.get('what') != 'invoices' and x['ts'] / 1000 >= since]
+        items = [{'sku': it['sku'], 'qty': it.get('qty'), 'variant': it.get('variant', ''), 'title': it.get('title', ''),
+                  'image': image_for(it['sku'])} for r in labels[:1] for it in r.get('items', [])]
+        if not items:
+            items = [{**it, 'variant': '', 'image': image_for(it['sku'] or '')} for it in e.get('order_items', []) if it.get('sku')]
+        ship_date = next((r.get('ship_date') for r in labels if r.get('ship_date')), '')
+        res.append({'order': oid, 'channel': e.get('channel') or (labels[0].get('channel') if labels else ''),
+                    'items': items, 'cod': e.get('cod', labels[0].get('cod') if labels else None),
+                    'cancelled': bool(e.get('cancelled')), 'mkt': e.get('mkt', ''), 'created': e.get('created', ''),
+                    'shipby': e.get('shipby', ''), 'pickup': ship_date, 'dispatch': ship_date or e.get('shipby', ''),
+                    'dispatched': bool(e.get('dispatched')), 'delivered': bool(e.get('delivered')),
+                    'print': e.get('print', []), 'ready_stock': bool(e.get('ready_stock')),
+                    'label': {'awb': ', '.join(sorted(awbs)), 'uploaded': max((r.get('added', 0) for r in labels), default=0) * 1000 or None,
+                              'printed': max(pr) if pr else None, 'print_log': bool(PRINTS.exists())},
+                    'packed': max(packed) if packed else None,
+                    'cancel_scanned': any(x.get('status') == 'cancelled' for x in sc)})
+    return {'updated': (load(ENRICH, {}).get('updated') or 0) * 1000 or None, 'results': res}
+
+
+@app.get('/api/unprinted')
+def api_unprinted():
+    """Open orders whose shipping label has not been printed yet, earliest dispatch first.
+    label='upload': its PDF has not been uploaded here; 'print': uploaded, not sent to the printer
+    ('pdf' + 'idx' are what /api/print needs, '' when the PDF is gone).
+    A Flipkart order is left out until 'label_from' (unix time): Flipkart gives no label before that."""
+    store, orders = load(STORE, {}), enrich_orders()
+    prints = read_jsonl(PRINTS)
+    log_start = min((x.get('ts', 0) for x in prints), default=0) / 1000
+    printed = {a for x in prints if x.get('what') != 'invoices' for a in x.get('awbs') or []}
+    printed_order = {}  # by order id too: a label whose AWB could not be read is only known by its invoice
+    for x in prints:
+        if x.get('what') != 'invoices':
+            for o in x.get('orders') or []:
+                printed_order[o] = max(x.get('ts', 0), printed_order.get(o, 0))
+    packed_awb, packed_order = set(), {}
+    for x in read_scans():
+        if x.get('status') in ('packed', 'dup'):
+            packed_awb.add(x.get('awb'))
+            packed_order[x.get('order')] = max(x.get('ts', 0), packed_order.get(x.get('order'), 0))
+    by_order = {}
+    for awb, r in store.items():
+        by_order.setdefault(r.get('order'), []).append({**r, 'awb': awb})
+    old = time.strftime('%Y-%m-%d', time.gmtime(time.time() - 7 * 86400))
+    res = []
+    for oid, e in orders.items():
+        mkt = e.get('mkt') or ''
+        if (not mkt or mkt.startswith('Pending') or e.get('cancelled') or e.get('dispatched') or e.get('delivered')
+                or (e.get('shipby') or '9999') < old):
+            continue
+        since = shipment_start(e)
+        labels = [r for r in by_order.get(oid, []) if r.get('added', 0) >= since]
+        awbs = {r['awb'] for r in labels}
+        if awbs & printed or awbs & packed_awb or max(packed_order.get(oid, 0), printed_order.get(oid, 0)) / 1000 > since:
+            continue
+        r = max(labels, key=lambda r: r.get('added', 0), default=None)
+        if not r and (e.get('label_from') or 0) > time.time():
+            continue
+        if r and not r.get('logged') and r.get('added', 0) < log_start:  # uploaded before prints were logged: unknown, so not listed
+            continue
+        pdf, idx = label_pdf(r['awb']) if r else ('', None)
+        items = (r or {}).get('items') or e.get('order_items') or []
+        ship_date = (r or {}).get('ship_date') or ''
+        pr = e.get('print') or []
+        todo = [x for x in pr if x.get('status') in ('planned', 'printing')]
+        res.append({'order': oid, 'channel': e.get('channel', ''), 'cod': bool(e.get('cod')),
+                    'dispatch': ship_date or e.get('shipby', ''), 'reopened': bool(e.get('reopened')),
+                    'items': [{'sku': i.get('sku') or '', 'qty': i.get('qty'), 'title': i.get('variant') or i.get('title') or '',
+                               'image': image_for(i.get('sku') or '')} for i in items],
+                    'label': 'print' if r else 'upload', 'awb': r['awb'] if r else '', 'pdf': pdf, 'idx': idx,
+                    'ready': not todo and bool(e.get('ready_stock') or any(x.get('status') == 'done' for x in pr)),
+                    'printing': any(x['status'] == 'printing' for x in todo),
+                    'plates_left': len(todo), 'last_plate': f"{todo[-1].get('day', '')}, {todo[-1].get('time', '')}" if todo else ''})
+    res.sort(key=lambda o: (o['dispatch'] or '9999', o['order']))
+    return JSONResponse({'updated': (load(ENRICH, {}).get('updated') or 0) * 1000 or None, 'orders': res},
+                        headers={'Cache-Control': 'no-store'})
+
+
+def label_pdf(awb):
+    """(pdf name, label index) of the newest converted PDF that holds this AWB's label, for /api/print."""
+    for side in sorted(OUT.glob('labels-4x6-*.json'), key=lambda p: p.stat().st_mtime, reverse=True):
+        meta = load(side, {})
+        awbs = meta.get('awbs') or []
+        if awb in awbs and meta.get('groups') and side.with_suffix('.pdf').exists():
+            return side.with_suffix('.pdf').name, awbs.index(awb)
+    return '', None
 
 
 app.mount('/', StaticFiles(directory=STATIC), name='static')

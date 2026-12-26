@@ -20,10 +20,19 @@ ol.sel input{width:22px;height:22px;flex:none;margin-top:1px}
 .what input{position:absolute;opacity:0;pointer-events:none}.what label:has(input:checked){border-color:#0a3;background:#0a3;color:#fff;font-weight:600}
 .what label:has(input:focus-visible){outline:2px solid #6cf}
 label.c{display:block;margin-top:12px;font-size:15px}
+.srch{display:flex;gap:6px;margin-bottom:14px}.srch input{flex:1;font-size:17px;padding:10px;border-radius:8px;border:1px solid #444;background:#1b1b1b;color:#eee}.srch button{width:auto;margin:0;padding:10px 16px;background:#06c}
+.oc{border:1px solid #333;border-radius:12px;padding:10px 12px;margin-bottom:12px;background:#181818}.oc h3{margin:0 0 4px;font-size:16px}.oc .it{display:flex;gap:8px;align-items:center;margin:6px 0;font-size:14px}.oc .it img{width:54px;height:54px;object-fit:contain;background:#fff;border-radius:6px}
+.stp{list-style:none;padding:0;margin:8px 0 0}.stp li{display:flex;gap:8px;padding:5px 0;border-top:1px solid #262626;font-size:14px}.stp .k{flex:none;width:118px;color:#aaa}.cx{background:#a00;color:#fff;padding:6px;border-radius:6px;font-weight:700;margin:6px 0}
+.up{border:1px solid #444;border-radius:12px;padding:8px 12px;margin-bottom:14px;background:#181818}.up h2{font-size:17px;margin:2px 0 4px}.up .o{border-top:1px solid #333;padding:9px 0}.up .o .it{display:flex;gap:8px;align-items:center;margin:6px 0 2px;font-size:14px}.up .it img{width:44px;height:44px;object-fit:contain;background:#fff;border-radius:6px;flex:none}
+.up .id{font:600 16px ui-monospace,monospace;user-select:all;overflow-wrap:anywhere}.up .r{display:flex;gap:8px;align-items:center;justify-content:space-between;margin-top:5px}.up button{width:auto;margin:0;padding:8px 12px;font-size:14px;flex:none}.up .cp{background:#06c}.up .cp.ok{background:#444}
+.tag{display:inline-block;padding:1px 7px;border-radius:6px;font-weight:700}.d0{background:#c00;color:#fff}.d1{background:#e80;color:#000}.d2{background:#225;color:#cdf}.dl{background:#600;color:#fff}
 </style></head><body>
 <div id="nav"><a href="scan">📦 Pack Check</a> <b>🖨️ PDF → 4×6 labels</b></div>
 <main>
-<div class="drop" id="drop">Tap to choose, or drop, the Amazon / Flipkart label PDFs<br><span class="m" id="fl">No file chosen</span></div>
+<form class="srch" id="sf"><input id="sq" placeholder="🔎 Order ID or AWB: check status" autocomplete="off"><button>Check</button></form>
+<div id="sres"></div>
+<section class="up" id="up" hidden></section>
+<div class="drop" id="drop">Tap to choose, or drop, the Amazon / Flipkart / Meesho label PDFs<br><span class="m" id="fl">No file chosen</span></div>
 <input type="file" id="f" accept="application/pdf,.pdf" multiple hidden>
 <button id="go" disabled>Convert</button>
 <div id="out"></div>
@@ -88,9 +97,58 @@ go.onclick=async()=>{go.disabled=true;go.textContent='Converting…';out.innerHT
    const fd=new FormData(),w=what();fd.append('pdf',j.pdf);fd.append('invoices',w!='labels');fd.append('print_labels',w!='invoices');
    const c=chosen();if(c.length!=picks.length)fd.append('labels',c.join(','));
    try{const r=await fetch('api/print',{method:'POST',body:fd});const k=await r.json();if(!r.ok)throw new Error(k.detail||r.status);
-    last=key;prs.textContent=`Sent ${k.pages} page(s) to the printer${k.job!=null?` (job ${k.job})`:''}.`}
+    unprinted();last=key;prs.textContent=`Sent ${k.pages} page(s) to the printer${k.job!=null?` (job ${k.job})`:''}.`}
    catch(e){prs.className='err';prs.textContent='Print failed: '+e.message}
    busy=false;lab();pstat()};
  }catch(e){out.innerHTML=`<p class="err">Failed: ${esc(e.message)}</p>`}
- go.disabled=false;go.textContent='Convert'};
+ unprinted();go.disabled=false;go.textContent='Convert'};
+
+const sres=document.getElementById('sres');
+const tm=ms=>ms?new Date(ms).toLocaleString('en-IN',{weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'}):'';
+function rel(d){if(!d)return null;const t=new Date(d+'T00:00:00'),n=new Date();n.setHours(0,0,0,0);const k=Math.round((t-n)/864e5);
+ const nice=t.toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short'});
+ return k<0?{c:'dl',t:'was '+nice}:k==0?{c:'d0',t:'TODAY'}:k==1?{c:'d1',t:'Tomorrow · '+nice}:{c:'d2',t:nice}}
+function card(o){const st=(ok,txt)=>`${ok===true?'✅':ok===false?'⏳':ok}${txt?' '+txt:''}`,row=(k,v)=>`<li><span class="k">${k}</span><span>${v}</span></li>`;
+ let h=`<div class="oc"><h3>${esc(o.channel||'')} · ${esc(o.order)}${o.cod?' · <b>COD</b>':''}</h3>`;
+ if(o.created)h+=`<div class="m">Ordered ${esc(o.created)}</div>`;
+ if(o.cancelled)h+=`<div class="cx">❌ ORDER CANCELLED: don't ship${o.dispatched?'':''}</div>`;
+ for(const it of o.items)h+=`<div class="it">${it.image?`<img src="${esc(it.image)}">`:''}<div><b>× ${esc(it.qty??'')}</b> ${esc(it.variant||it.title||'')}<br><span class="m">${esc(it.sku||'')}</span></div></div>`;
+ let p;if(o.print.length)p=o.print.map(x=>x.status=='done'?st(true,`Printed · ${esc(x.p)} on ${esc(x.printer)} (${esc(x.day)}${x.mark?' '+esc(x.mark.replace('✅','').trim()):''})`):x.status=='printing'?st('🖨️',`Printing now · ${esc(x.p)} on ${esc(x.printer)}`):x.status=='cancelled'?st('❌',`${esc(x.p)} cancelled`):st('🕒',`Not printed yet · ${esc(x.p)} planned ${esc(x.day)}, ${esc(x.time)} on ${esc(x.printer)}`)).join('<br>');
+ else p=o.ready_stock?st(true,'Ready stock: no print needed'):st('➖','Not in the print plan');
+ const L=o.label,dd=rel(o.dispatch);
+ h+='<ul class="stp">'+row('3D print',p)
+  +row('Label',L.uploaded?st(true,`Uploaded ${tm(L.uploaded)}${L.awb?' · AWB '+esc(L.awb):''}`):st(false,'Not uploaded yet'))
+  +row('Label printed',L.printed?st(true,tm(L.printed)):L.uploaded?st(false,'Not printed on the thermal printer'+(L.print_log?'':' (print log starts 23 Dec)')):st(false,'—'))
+  +row('Packed',o.packed?st(true,'Scanned '+tm(o.packed)):st(false,'Not scanned in Pack Check'))
+  +row(o.pickup?'Pickup date':'Dispatch by',dd?`<span class="tag ${dd.c}">${esc(dd.t)}</span>${o.pickup&&o.shipby&&o.shipby!==o.pickup?' <span class="m">(ship-by '+esc(o.shipby)+')</span>':''}`:'<span class="m">unknown</span>')
+  +row('Dispatched',o.delivered?st(true,'Delivered'):o.dispatched?st(true,'Handed to courier'):o.cancelled?st('➖','Cancelled'):st(false,'Not picked up yet'))
+  +row(esc(o.channel||'Marketplace')+' status',`<span class="m">${esc(o.mkt||'unknown')}</span>`)+'</ul></div>';
+ return h}
+document.getElementById('sf').onsubmit=async e=>{e.preventDefault();const q=document.getElementById('sq').value.trim();if(!q){sres.innerHTML='';return}
+ sres.innerHTML='<p class="m">Checking…</p>';
+ try{const r=await fetch('api/status?q='+encodeURIComponent(q));const j=await r.json();if(!r.ok)throw new Error(j.detail||r.status);
+  sres.innerHTML=j.results.length?j.results.map(card).join('')+`<p class="m">Order status from Amazon / Flipkart / Meesho and the print plan, updated ${tm(j.updated)||'never'} (every 30 min).</p>`:`<p class="warn">No order found for “${esc(q)}”.</p>`}
+ catch(x){sres.innerHTML=`<p class="err">${esc(x.message)}</p>`}};
+// Open orders whose label is not printed yet (GET /api/unprinted)
+const up=document.getElementById('up');
+// Only the newest answer is shown, and never while a label is being sent (that send refreshes the list itself).
+let ugen=0,sending=0;const uerr={};
+async function unprinted(){let j;const g=++ugen,stale=()=>sending||g!==ugen;
+ try{const r=await fetch('api/unprinted');if(!r.ok)throw 0;j=await r.json();if(stale())return}catch(e){if(stale())return;up.hidden=false;up.innerHTML='<p class="err">Could not load the orders to print.</p>';return}
+ const n=j.orders.length;up.hidden=false;
+ up.innerHTML=`<h2>${n?`🏷️ Labels to print (${n})`:'✅ All labels printed'}</h2>`+j.orders.map((o,i)=>{const d=rel(o.dispatch);
+  return `<div class="o"><div>${d?`<span class="tag ${d.c}">${esc(d.t)}</span> `:''}${esc(o.channel)}${o.cod?' · <b>COD</b>':''}${o.reopened?' · <span class="warn">2nd shipment</span>':''}</div>
+<div class="r"><span class="id">${esc(o.order)}</span><button class="cp" data-i="${i}">Copy ID</button></div>`
+  +o.items.map(t=>`<div class="it">${t.image?`<img src="${esc(t.image)}" alt="">`:''}<div><b>× ${esc(t.qty??'')}</b> ${esc(t.title||t.sku)}</div></div>`).join('')
+  +`<div class="r m"><span>${o.ready?'✅ Product ready':o.plates_left?(o.printing?'🖨️ 3D printing now':'🕒 Not 3D printed yet')+` · last plate ${esc(o.last_plate)}`:'➖ Not in the print plan'}<br>${o.label=='print'?'Label uploaded, not printed'+(o.pdf?'':': upload it again to print'):'Label not uploaded yet'}</span>${o.pdf?`<button class="go1" data-i="${i}">🖨️ Print</button>`:''}</div><div class="err">${esc(uerr[o.order]||'')}</div></div>`}).join('')
+  +`<p class="m">Orders updated ${tm(j.updated)||'never'} (every 30 min).</p>`;
+ up.querySelectorAll('.cp').forEach(b=>b.onclick=async()=>{const id=j.orders[b.dataset.i].order;
+  try{await navigator.clipboard.writeText(id)}catch(e){const s=getSelection();s.selectAllChildren(b.previousElementSibling);document.execCommand('copy');s.removeAllRanges()}
+  b.textContent='Copied ✓';b.classList.add('ok');setTimeout(()=>{b.textContent='Copy ID';b.classList.remove('ok')},2000)});
+ up.querySelectorAll('.go1').forEach(b=>b.onclick=async()=>{const o=j.orders[b.dataset.i];b.disabled=true;b.textContent='Sending…';sending++;delete uerr[o.order];
+  const fd=new FormData();fd.append('pdf',o.pdf);fd.append('labels',o.idx);
+  try{const r=await fetch('api/print',{method:'POST',body:fd});const k=await r.json();if(!r.ok)throw new Error(k.detail||r.status);b.textContent='Sent ✓'}
+  catch(e){uerr[o.order]='Print failed: '+e.message;b.textContent='Not sent'}
+  if(!--sending)setTimeout(unprinted,1000)})}
+unprinted();document.addEventListener('visibilitychange',()=>{if(!document.hidden)unprinted()});
 </script></body></html>

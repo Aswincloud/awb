@@ -6,6 +6,7 @@ import os
 import sys
 import time
 
+import fitz
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -80,7 +81,8 @@ def test_convert_writes_store_and_pdf(app):
     pdf = app.DATA / j['pdf']
     assert j['pdf'].startswith('out/labels-4x6-') and pdf.read_bytes().startswith(b'%PDF')
     assert json.loads(pdf.with_suffix('.json').read_text()) == {
-        'kinds': ['label', 'invoice', 'label', 'invoice', 'other'], 'groups': [[0, 1], [2, 3]]}
+        'kinds': ['label', 'invoice', 'label', 'invoice', 'other'], 'groups': [[0, 1], [2, 3]],
+        'awbs': [synth.AMZ_AWB, synth.FK_AWB], 'orders': [synth.AMZ_ORDER, synth.FK_ORDER]}
     store = json.loads(app.STORE.read_text())
     assert set(store) == {synth.AMZ_AWB, synth.FK_AWB}
     assert store[synth.FK_AWB]['cod'] is True and abs(store[synth.FK_AWB]['added'] - time.time()) < 60
@@ -419,3 +421,147 @@ def test_printer_status_from_bridge(app, monkeypatch):
     monkeypatch.setattr(printer, 'status', down)
     r = app.client.get('/api/printer')
     assert r.status_code == 200 and r.json() == {'ready': False, 'printing': False, 'message': 'printer bridge not running'}
+
+
+# ---------- /api/unprinted ----------
+
+DAY_MS = DAY * 1000
+
+
+def day(n):
+    return time.strftime('%Y-%m-%d', time.gmtime(time.time() + n * DAY))
+
+
+def unprinted(app, orders, store=None, prints=(), scans=()):
+    app.ENRICH.write_text(json.dumps({'updated': 5, 'orders': orders}))
+    app.STORE.write_text(json.dumps(store or {}))
+    app.PRINTS.write_text(''.join(json.dumps(x) + '\n' for x in prints))
+    app.SCANS.write_text(''.join(json.dumps(x) + '\n' for x in scans))
+    r = app.client.get('/api/unprinted')
+    assert r.status_code == 200 and r.headers['cache-control'] == 'no-store'
+    return r.json()['orders']
+
+
+def test_unprinted_lists_only_open_orders_by_dispatch(app):
+    o = {'channel': 'Amazon', 'mkt': 'Shipped · PendingPickUp', 'shipby': day(3),
+         'order_items': [{'sku': 'S', 'qty': 2, 'title': 'T'}]}
+    got = unprinted(app, {
+        'LATE': o, 'SOON': {**o, 'shipby': day(1), 'cod': True}, 'GONE': {**o, 'dispatched': True},
+        'DELIVERED': {**o, 'delivered': True}, 'CANCELLED': {**o, 'cancelled': True}, 'PLAN-ONLY': {'print': []},
+        'UNPAID': {**o, 'mkt': 'Pending'}, 'OLD': {**o, 'shipby': day(-20)}})
+    assert [x['order'] for x in got] == ['SOON', 'LATE']
+    assert got[0]['cod'] is True and got[0]['label'] == 'upload' and got[0]['pdf'] == ''
+    assert got[0]['items'] == [{'sku': 'S', 'qty': 2, 'title': 'T', 'image': ''}]
+
+
+def test_unprinted_label_states(app):
+    now = time.time()
+    o = {'channel': 'Amazon', 'mkt': 'Unshipped', 'shipby': day(2)}
+    ids = ('UPLOADED', 'PRINTED', 'INVOICE-ONLY', 'PACKED', 'BEFORE-LOG')
+    store = {i: {'awb': i, 'order': 'O-' + i, 'added': now - (9 * DAY if i == 'BEFORE-LOG' else 60)} for i in ids}
+    got = unprinted(app, {'O-' + i: o for i in ids} | {'O-PACKED-BY-ID': o}, store,
+                    prints=[{'ts': (now - 2 * DAY) * 1000, 'what': 'both', 'awbs': ['PRINTED']},
+                            {'ts': now * 1000, 'what': 'invoices', 'awbs': ['INVOICE-ONLY']}],
+                    scans=[{'awb': 'PACKED', 'status': 'packed', 'ts': now * 1000},
+                           {'order': 'O-PACKED-BY-ID', 'status': 'packed', 'ts': now * 1000}])
+    assert {x['order']: x['label'] for x in got} == {'O-UPLOADED': 'print', 'O-INVOICE-ONLY': 'print'}
+
+
+def test_unprinted_reopened_order_ignores_first_shipment(app):
+    now = time.time()
+    o = {'channel': 'Flipkart', 'mkt': 'APPROVED / RETURN_REQUESTED', 'shipby': day(1)}
+    store = {'1': {'awb': '1', 'order': 'OD1', 'added': now - 18 * DAY}}
+    scans = [{'awb': '1', 'order': 'OD1', 'status': 'packed', 'ts': (now - 17 * DAY) * 1000}]
+    assert unprinted(app, {'OD1': o}, store, scans=scans) == []
+    got = unprinted(app, {'OD1': {**o, 'reopened': True}}, store, scans=scans)
+    assert [(x['order'], x['label'], x['reopened']) for x in got] == [('OD1', 'upload', True)]
+
+
+def test_unprinted_3d_print_state(app):
+    o = {'channel': 'Amazon', 'mkt': 'Unshipped', 'shipby': day(2)}
+    plate = lambda s: {'p': 'P1', 'status': s, 'day': 'Fri 25 Dec', 'time': '8 PM'}
+    got = {x['order']: x for x in unprinted(app, {
+        'A': {**o, 'print': [plate('done')]}, 'B': {**o, 'print': [plate('done'), plate('printing'), plate('planned')]},
+        'C': {**o, 'ready_stock': True}, 'D': o})}
+    assert [got[k]['ready'] for k in 'ABCD'] == [True, False, True, False]
+    assert got['B']['printing'] and got['B']['plates_left'] == 2 and got['B']['last_plate'] == 'Fri 25 Dec, 8 PM'
+
+
+def test_unprinted_gives_the_print_job_for_the_label(app, sent, spy_pages):
+    name = upload(app, ('mixed.pdf', synth.mixed_pdf())).json()['pdf'].split('/')[1]
+    o = {'mkt': 'Unshipped', 'shipby': day(2)}
+    app.PRINTS.write_text('{"ts": 1, "awbs": []}\n')  # the print log starts before this upload
+    app.ENRICH.write_text(json.dumps({'orders': {synth.AMZ_ORDER: o, synth.FK_ORDER: {**o, 'shipby': day(3)}}}))
+    got = app.client.get('/api/unprinted').json()['orders']
+    assert [(x['order'], x['pdf'], x['idx']) for x in got] == [(synth.AMZ_ORDER, name, 0), (synth.FK_ORDER, name, 1)]
+    r = app.client.post('/api/print', data={'pdf': got[1]['pdf'], 'labels': got[1]['idx']})
+    assert r.status_code == 200 and spy_pages == [{2, 3}]
+    left = app.client.get('/api/unprinted').json()['orders']
+    assert [x['order'] for x in left] == [synth.AMZ_ORDER]
+
+
+def test_unprinted_keeps_a_label_uploaded_before_the_first_print(app, sent, spy_pages):
+    upload(app, ('mixed.pdf', synth.mixed_pdf()))
+    o = {'mkt': 'Unshipped', 'shipby': day(2)}
+    app.ENRICH.write_text(json.dumps({'orders': {synth.AMZ_ORDER: o, synth.FK_ORDER: o}}))
+    got = {x['order']: x for x in app.client.get('/api/unprinted').json()['orders']}
+    app.client.post('/api/print', data={'pdf': got[synth.AMZ_ORDER]['pdf'], 'labels': got[synth.AMZ_ORDER]['idx']})
+    assert [x['order'] for x in app.client.get('/api/unprinted').json()['orders']] == [synth.FK_ORDER]
+
+
+def test_unprinted_hides_flipkart_until_its_label_can_be_made(app):
+    now = time.time()
+    o = {'channel': 'Flipkart', 'mkt': 'APPROVED', 'shipby': day(1)}
+    got = unprinted(app, {'EARLY': {**o, 'label_from': now + 3600}, 'OPEN': {**o, 'label_from': now - 3600},
+                          'UNKNOWN': o, 'HAS-LABEL': {**o, 'label_from': now + 3600}},
+                    {'1': {'awb': '1', 'order': 'HAS-LABEL', 'added': now, 'logged': True}})
+    assert {x['order'] for x in got} == {'OPEN', 'UNKNOWN', 'HAS-LABEL'}
+
+
+def test_unprinted_drops_a_printed_label_with_an_unreadable_awb(app, sent, spy_pages):
+    doc = fitz.open()
+    synth.add_amazon_label(doc, 'NOT-AN-AWB')
+    synth.add_amazon_invoice(doc, synth.AMZ_ORDER, synth.AMZ_ITEMS)
+    j = upload(app, ('odd.pdf', doc.tobytes())).json()
+    assert j['no_awb'] == 1
+    app.ENRICH.write_text(json.dumps({'orders': {synth.AMZ_ORDER: {'mkt': 'Unshipped', 'shipby': day(2)}}}))
+    left = lambda: [x['order'] for x in app.client.get('/api/unprinted').json()['orders']]
+    assert left() == [synth.AMZ_ORDER]
+    app.client.post('/api/print', data={'pdf': j['pdf'].split('/')[1], 'print_labels': 'false'})
+    assert left() == [synth.AMZ_ORDER]
+    app.client.post('/api/print', data={'pdf': j['pdf'].split('/')[1]})
+    assert left() == []
+
+
+def test_unprinted_cancelled_plates_and_missing_sku(app):
+    (app.IMG / 'SKU-X.jpg').write_bytes(b'x')
+    o = {'mkt': 'Unshipped', 'shipby': day(2), 'order_items': [{'qty': 1, 'title': 'T'}],
+         'print': [{'p': 'P1', 'status': 'cancelled'}]}
+    got = unprinted(app, {'A': o})[0]
+    assert got['ready'] is False and got['items'][0]['image'] == ''
+
+
+def test_label_pdf_is_the_newest_upload(app, tmp_path):
+    for name, age in (('labels-4x6-20261225-100000-ffffff', 60), ('labels-4x6-20261225-100000-000000', 0)):
+        (app.OUT / (name + '.pdf')).write_bytes(b'%PDF')
+        side = app.OUT / (name + '.json')
+        side.write_text(json.dumps({'awbs': ['1'], 'groups': [[0]]}))
+        os.utime(side, (time.time() - age,) * 2)
+    assert app.label_pdf('1') == ('labels-4x6-20261225-100000-000000.pdf', 0)
+
+
+def test_status_of_a_reopened_order_ignores_the_first_shipment(app):
+    now = time.time()
+    unprinted(app, {'OD12345': {'channel': 'Flipkart', 'mkt': 'APPROVED', 'shipby': day(1), 'reopened': True}},
+              {'1': {'awb': '1', 'order': 'OD12345', 'added': now - 18 * DAY, 'ship_date': day(-17)}},
+              prints=[{'ts': (now - 18 * DAY) * 1000, 'what': 'both', 'awbs': ['1']}],
+              scans=[{'awb': '1', 'order': 'OD12345', 'status': 'packed', 'ts': (now - 17 * DAY) * 1000}])
+    got = app.client.get('/api/status?q=OD12345').json()['results'][0]
+    assert got['packed'] is None and got['label']['uploaded'] is None and got['label']['printed'] is None
+    assert got['dispatch'] == day(1)
+
+
+def test_cancelled_order_state_wins_over_the_awb_entry(app):
+    app.STORE.write_text(json.dumps({'1': {'awb': '1', 'order': 'O1', 'items': []}}))
+    app.ENRICH.write_text(json.dumps({'1': {'cancelled': True}, 'O1': {'cancelled': False}}))
+    assert app.client.get('/data.json').json()['awb']['1']['cancelled'] is False

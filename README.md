@@ -1,8 +1,8 @@
 # awb.aswincloud.com
 
-Two tools for packing Amazon / Flipkart orders, LAN + Tailscale only.
+Two tools for packing Amazon / Flipkart / Meesho orders, LAN + Tailscale only.
 
-* `/` (also `/convert`) **PDF → 4×6**: upload Amazon Easy Ship or Flipkart label PDFs (A4) and get
+* `/` (also `/convert`) **PDF → 4×6**: upload Amazon Easy Ship, Flipkart or Meesho label PDFs (A4) and get
   one 4×6 PDF for the Helett H30C Lite thermal printer: each label followed by its invoice
   (cropped; wide invoices rotated sideways). **Print** sends it straight to the printer;
   untick "Print invoices too" to print only the labels.
@@ -50,6 +50,11 @@ The Helett H30C Lite is plugged into the **TrueNAS host's** USB. A small root-on
 Print settings are defaults in `app/printer.py` (darkness 12, speed 2, direction 1, gap 3 mm);
 override them with `TSPL_DENSITY`, `TSPL_SPEED`, `TSPL_DIRECTION` or `TSPL_GAP` under `awb` in
 `docker-compose.yml`, then `docker compose up -d`.
+
+## Order status (23 Dec 2026)
+* `/scan` shows the dispatch date (label pickup date for Amazon, else the marketplace dispatch-by) as TODAY / Tomorrow / date.
+* `/` has an order search (`GET /api/status?q=`): 3D print plates from the print plan, label uploaded / printed (`data/prints.jsonl`, written by `/api/print`), packed (scan log), dispatch date, picked up / delivered, marketplace status. The marketplace + plan data comes from `data/enrich.json`, rebuilt every 30 min by the agent (`scripts/awb_enrich.py`).
+* `/` lists the open orders whose label is not printed yet (`GET /api/unprinted`), earliest dispatch first, with a Copy ID button, the 3D print state, and a Print button when the label's PDF is still here (7 days). A Flipkart order is listed only from its `label_from` time (Flipkart's `dispatchAfterDate`, 8 AM the day before dispatch-by), because its label cannot be made earlier. An order leaves the list when its label is sent to the printer, it is scanned in Pack Check, or it is picked up or cancelled. Labels uploaded before `prints.jsonl` starts are left out.
 
 ## Scan log
 Every Pack Check scan is POSTed to `/api/scan` and appended to `data/scans.jsonl` (awb, order, code, channel, sku, status packed|dup|cancelled|notfound, ts ms). Read with `GET /api/scans?since=<ms>`. On first load the scanner uploads its old localStorage scans once (backfill).
