@@ -80,7 +80,7 @@ $('camsw').onclick=async()=>{if(!cams.length)return;const cur=track.getSettings(
 async function start(){await load();backfill();
  if(!window.isSecureContext||!navigator.mediaDevices){st.textContent='Live camera needs the https link. Use photo scan or type.';document.getElementById('photo').style.display='inline-block';document.getElementById('cam').style.display='none';return}
  try{await openCam()}catch(e){st.textContent='Camera blocked: '+e.message;document.getElementById('photo').style.display='inline-block';return}
- st.textContent=`Point at the AWB barcode · ${Object.keys(data.awb||{}).length} labels loaded`;
+ const prompt=()=>{st.textContent=`Point at the AWB barcode · ${Object.keys(data.awb||{}).length} labels loaded`};prompt();let other=false;
  if('BarcodeDetector' in window){const bd=new BarcodeDetector({formats:['code_128','code_39','qr_code','ean_13','data_matrix']});
   // Labels carry other codes too (routing, GST QR), so only a known code or one shaped like an AWB opens
   // a result; anything else is named in the status line, never dropped silently.
@@ -90,7 +90,7 @@ async function start(){await load();backfill();
    let hit=codes.find(c=>find(c));
    if(!hit&&codes.length&&Date.now()-reloaded>5000){reloaded=Date.now();await load();hit=codes.find(c=>find(c))}  // converted after this page was opened
    hit=hit||codes.find(isAwb);
-   if(hit)await show(hit);else if(codes.length)st.textContent='Read “'+codes[0].slice(0,40)+'”: not an AWB in the list'}catch(e){}setTimeout(loop,250)};loop()}
+   if(hit){await show(hit);if(other){other=false;prompt()}}else if(codes.length){other=true;st.textContent='Read “'+codes[0].slice(0,40)+'”: not an AWB in the list'}}catch(e){}setTimeout(loop,250)};loop()}
  else{reader.decodeFromVideoElementContinuously(v,(r)=>{if(r)show(r.getText())})}}
 async function addImg(inp,sku){const f=inp.files[0];if(!f)return;const fd=new FormData();fd.append('sku',sku);fd.append('file',f);
  st.textContent='Saving photo…';const r=await fetch('api/image',{method:'POST',body:fd});st.textContent=r.ok?'Photo saved for '+sku:'Photo upload failed';last='';if(r.ok)show(lastCode,true)}
