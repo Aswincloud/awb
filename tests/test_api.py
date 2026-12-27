@@ -419,3 +419,13 @@ def test_printer_status_from_bridge(app, monkeypatch):
     monkeypatch.setattr(printer, 'status', down)
     r = app.client.get('/api/printer')
     assert r.status_code == 200 and r.json() == {'ready': False, 'printing': False, 'message': 'printer bridge not running'}
+
+
+@pytest.mark.parametrize('page', ['/', '/scan'])
+def test_pages_link_icons_that_exist(app, page):
+    import re
+    icons = re.findall(r'<link rel="(?:icon|apple-touch-icon)" href="([^"]+)"', app.client.get(page).text)
+    assert icons == ['favicon.ico', 'favicon.svg', 'apple-touch-icon.png']
+    for i in icons:
+        r = app.client.get('/' + i)
+        assert r.status_code == 200 and r.headers['content-type'].startswith('image/')
